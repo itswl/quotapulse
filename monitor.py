@@ -43,6 +43,14 @@ class CreditMonitor:
         except json.JSONDecodeError as e:
             raise ValueError(f"配置文件格式错误: {e}")
     
+    def _get_max_concurrent_checks(self):
+        """获取最大并发检查数，默认为5"""
+        try:
+            max_concurrent = self.config.get('settings', {}).get('max_concurrent_checks', 5)
+            return max(1, min(max_concurrent, 20))  # 限制在1-20之间
+        except (TypeError, ValueError):
+            return 5
+    
     def check_project(self, project_config, dry_run=False):
         """
         检查单个项目的余额
@@ -187,9 +195,13 @@ class CreditMonitor:
         if dry_run:
             print("🔍 [测试模式] 不会发送实际告警\n")
         
-        # 使用线程池并发检查项目（最多5个并发）
-        max_workers = min(5, len(projects))
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        # 获取配置的并发数
+        max_workers = self._get_max_concurrent_checks()
+        actual_workers = min(max_workers, len(projects))
+        print(f"⚙️  并发检查数: {actual_workers} (配置: {max_workers}, 项目数: {len(projects)})")
+        
+        # 使用线程池并发检查项目
+        with ThreadPoolExecutor(max_workers=actual_workers) as executor:
             # 提交所有任务
             future_to_project = {
                 executor.submit(self.check_project, project, dry_run): project 
