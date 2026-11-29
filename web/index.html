@@ -24,6 +24,13 @@
     <script type="module" src="{{app.js}}"></script>
   </head>
   <body>
+    <!-- Safari 26 stopped reading theme-color: it tints its own bars with the
+         colour of an element at the edge of the page, sampled when it paints.
+         These two are invisible — a mask hides them — but they carry the
+         page's colour, so the bars follow a change of theme at once instead of
+         waiting for the next launch. The rules are in src/styles/base.css. -->
+    <div class="chrome-tint chrome-tint--top" aria-hidden="true"></div>
+    <div class="chrome-tint chrome-tint--bottom" aria-hidden="true"></div>
     <div id="app"></div>
     <noscript>QuotaPulse needs JavaScript to run.</noscript>
   </body>
