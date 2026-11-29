@@ -86,6 +86,9 @@ func TestKeyFile(t *testing.T) {
 	if opened, err := second.Open(sealed); err != nil || string(opened) != "payload" {
 		t.Fatalf("after restart: %s, %v", opened, err)
 	}
+	if second.KeyFile() != filepath.Join(dir, keyFile) {
+		t.Errorf("KeyFile() = %q", second.KeyFile())
+	}
 
 	// A damaged key file must stop the start, not be silently replaced:
 	// replacing it would orphan every stored credential.
@@ -101,6 +104,9 @@ func TestPassphraseIsStable(t *testing.T) {
 	sealed, _ := FromPassphrase("same").Seal([]byte("payload"))
 	if opened, err := FromPassphrase("same").Open(sealed); err != nil || string(opened) != "payload" {
 		t.Fatalf("the same passphrase must give the same key: %v", err)
+	}
+	if FromPassphrase("same").KeyFile() != "" {
+		t.Error("a key from a passphrase has no key file")
 	}
 }
 
