@@ -44,10 +44,35 @@ jobs:
 
       - run: go vet ./...
 
+      # staticcheck reads the code more closely than vet does. It is built
+      # with the Go version in go.mod — it has to be, to understand the
+      # module — and pinned, so that a new release of the tool cannot turn a
+      # green main red on its own.
+      - run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+      - run: |
+          "$(go env GOPATH)/bin/staticcheck" ./...
+
       # -race matters here: the sampler, the outbox and the HTTP handlers all
-      # work on the same state at once.
+      # work on the same state at once. The profile feeds the summary below.
       - name: Go tests
-        run: go test -race ./...
+        run: |
+          set -o pipefail
+          go test -race -covermode=atomic -coverprofile=cover.out ./... | tee gotest.log
+
+      # Per-package coverage in the run's summary, for whoever wants to know
+      # where tests are thin. A table, not a gate: nothing fails on a number.
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            echo "### Go coverage"
+            echo
+            echo "| Package | Covered |"
+            echo "| --- | --- |"
+            grep -E '^ok' gotest.log | awk -v mod="$(go list -m)/" '{ sub(mod, "", $2); printf "| `%s` | %s |\n", $2, $(NF-2) }' | sort
+            echo
+            echo "Total: $(go tool cover -func=cover.out | awk '/^total:/ { print $NF }')"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # The migration tool is a module of its own, so the server never
       # carries the old database drivers. It builds against the server's

@@ -154,7 +154,7 @@ func TestTokens(t *testing.T) {
 	if HashToken(a) == HashToken(b) || len(HashToken(a)) != 64 {
 		t.Error("hashes")
 	}
-	if HashToken(a) != HashToken(a) {
+	if first, again := HashToken(a), HashToken(a); first != again {
 		t.Error("hashing must be deterministic")
 	}
 }
