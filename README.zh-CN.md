@@ -137,8 +137,10 @@ docker compose up -d
 工具只说明自己返回什么。什么时候该调用、怎么如实解读结果，写在一个 skill 里：
 [`.agents/skills/quotapulse`](.agents/skills/quotapulse/SKILL.md)。比如，剩余天数
 只是预测，额度也不是钱。它还会在跑大任务前先查账户余量，并把“妈妈的农历生日”
-转成正确的规则。用 `npx skills add itswl/quotapulse` 安装，或者把这个目录复制到
-你的 Agent 的 skills 目录里。
+转成正确的规则。支持 **Skills 扩展** 的 MCP 客户端连接 `/mcp` 就能拿到它（名为
+`quotapulse` 的 skill），什么都不用装；其他客户端也能把这些文件当作资源读取，
+地址在 `skill://quotapulse/` 下。想在别处使用，用 `npx skills add itswl/quotapulse`
+安装，或者把这个目录复制到你的 Agent 的 skills 目录里。
 
 ## 用脚本上报
 

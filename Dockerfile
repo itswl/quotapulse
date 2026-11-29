@@ -42,6 +42,10 @@ RUN go mod download
 
 COPY cmd/ cmd/
 COPY internal/ internal/
+# The agent skill, embedded by the root package and served over MCP; the
+# dashboard's embed file sits next to the dist the web stage built.
+COPY skill.go ./
+COPY .agents/skills/quotapulse/ .agents/skills/quotapulse/
 COPY web/embed.go web/embed.go
 COPY --from=web /web/dist web/dist
 RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} \

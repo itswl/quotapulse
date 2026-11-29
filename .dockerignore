@@ -12,11 +12,14 @@ web/node_modules/
 web/dist/
 web/.test-dist/
 
-# not part of the image
+# not part of the image — except the agent skill the server embeds
 docs/
 scripts/
 tools/
-.agents/
+.agents/*
+!.agents/skills
+.agents/skills/*
+!.agents/skills/quotapulse
 *.md
 **/testdata/
 **/*_test.go
