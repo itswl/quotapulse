@@ -182,7 +182,11 @@ docker compose exec quotapulse /quotapulse export --secrets > backup.json
 ```
 
 Everything is in the data directory. Back it up as a whole — the key file with
-it, or the stored credentials cannot be read.
+it, or the stored credentials cannot be read. Should the key file be lost
+anyway, the server refuses to start rather than make a new one over stored
+credentials — nothing saved afterwards could be read with either key.
+`quotapulse export` still runs, with a key of its own that is written nowhere,
+and saves everything that can be read without the credentials.
 
 ## More
 

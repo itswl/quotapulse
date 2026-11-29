@@ -14,6 +14,10 @@ import (
 const reminderColumns = `id, title, kind, rule, lead_days, amount, currency, grp, notes,
 	done_through, snoozed_until, enabled, created_at, updated_at`
 
+// scanReminder reads a reminder. Its rule is essential, so a rule that cannot
+// be read fails the whole list; the optional fields fall back to what a
+// reminder without them has — the default lead days, no amount, nothing
+// marked done and nothing snoozed.
 func scanReminder(row interface{ Scan(...any) error }) (core.Reminder, error) {
 	var (
 		r                core.Reminder

@@ -959,6 +959,30 @@ func TestImportedReadingsFoldLikeLiveOnes(t *testing.T) {
 	}
 }
 
+func TestAChannelSealedWithAnotherSecretIsFlaggedNotFatal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quotapulse.db")
+	s, err := Open(path, secret.FromPassphrase("first"))
+	must(t, err)
+	c := core.Channel{Name: "Telegram", Type: "telegram", Config: map[string]string{"bot_token": "t", "chat_id": "1"}, Enabled: true}
+	must(t, s.CreateChannel(ctx, &c, t0))
+	n, err := s.SealedValues(ctx)
+	must(t, err)
+	if n != 1 {
+		t.Fatalf("sealed values = %d, want the one channel", n)
+	}
+	must(t, s.Close())
+
+	// Read back under another key: listed, flagged, with nothing in it.
+	s, err = Open(path, secret.FromPassphrase("second"))
+	must(t, err)
+	defer s.Close()
+	channels, err := s.Channels(ctx)
+	must(t, err)
+	if len(channels) != 1 || !channels[0].Unreadable || len(channels[0].Config) != 0 {
+		t.Fatalf("channels = %+v", channels)
+	}
+}
+
 func TestChannelsAreListedByNameAndEditedAsAWhole(t *testing.T) {
 	s := open(t)
 	zulip := core.Channel{Name: "Zulip", Type: "zulip", Config: map[string]string{"url": "https://hook.example/0001"}, Enabled: true}

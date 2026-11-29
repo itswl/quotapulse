@@ -95,6 +95,16 @@ func (s *Store) Close() error { return s.db.Close() }
 // Path is where the database file lives.
 func (s *Store) Path() string { return s.path }
 
+// SealedValues counts the rows that hold something sealed with the master
+// key: account credentials and channel settings. A database with any of them
+// is of use only together with the key they were sealed with, which is what
+// the start checks before it goes on with a key file it has just made.
+func (s *Store) SealedValues(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM accounts) + (SELECT COUNT(*) FROM channels)").Scan(&n)
+	return n, err
+}
+
 // migrate applies every migration newer than the schema's user_version.
 func (s *Store) migrate(ctx context.Context) error {
 	names, err := fs.Glob(migrations, "migrations/*.sql")
