@@ -95,6 +95,12 @@ jobs:
             VERSION=${{ github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # Attestations travel with the image in the registry: provenance
+          # (mode=max: the full build definition and its materials) says what
+          # built it from which commit, the SBOM says what is inside it.
+          # `docker buildx imagetools inspect <image>` shows both.
+          provenance: mode=max
+          sbom: true
 
       - name: Summary
         run: |

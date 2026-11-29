@@ -19,5 +19,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      # Pinned: a scan that changes because the scanner changed says nothing
+      # about the code. Bump it deliberately.
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
       - run: "$(go env GOPATH)/bin/govulncheck ./..."
