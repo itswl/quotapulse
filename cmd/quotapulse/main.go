@@ -277,7 +277,7 @@ func serve(cfg config) error {
 	if cfg.Mute {
 		log.Warn("QUOTAPULSE_MUTE is on: notifications are recorded, not sent")
 	}
-	runner := runtime.New(e, log, cfg.DataDir)
+	runner := runtime.New(e, log, cfg.DataDir, keys.KeyFile())
 	return listen(ctx, cfg, log, &api.Server{
 		Engine: e, Keys: keys, Runner: runner, Log: log, Password: cfg.Password, Started: time.Now(),
 		Assets: assets(), MCP: mcp.Handler(e, log, mcp.WithRunner(runner)), Version: buildinfo.Version,
@@ -438,7 +438,7 @@ func runDemo(cfg config, args []string) error {
 	}
 	cfg.Listen, cfg.DataDir = *listenAddr, ""
 	log.Info("demo data is ready; sign in with the password \"" + demo.Password + "\"")
-	runner := runtime.New(e, log, "")
+	runner := runtime.New(e, log, "", "")
 	return listen(ctx, cfg, log, &api.Server{
 		Engine: e, Keys: keys, Runner: runner, Log: log, Password: demo.Password,
 		Assets: assets(), MCP: mcp.Handler(e, log, mcp.WithRunner(runner), mcp.WithDemo(true)), Version: buildinfo.Version, Demo: true,
