@@ -11,7 +11,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { ApiError } from '../../api/client';
 import { createChannel, testChannel, updateChannel } from '../../api/endpoints';
 import type { ChannelInput, ChannelType, ChannelView, Field as TypeField, Severity, Topic } from '../../api/types';
-import { Button, Dialog, ErrorState, Field, Input, Segmented, Skeleton, toast } from '../../components';
+import { Banner, Button, Dialog, ErrorState, Field, Input, Segmented, Skeleton, toast } from '../../components';
 import { errorText } from '../../errors';
 import { useAction } from '../../hooks';
 import { lang, pick, t, translate, type TKey } from '../../i18n';
@@ -179,7 +179,9 @@ function ChannelForm({ type, channel, onBack, onBusy, onCancel, onSaved }: FormP
 
     const input: ChannelInput = { name: name.trim(), topics: TOPICS.filter((topic) => topics.includes(topic)), min_severity: severity };
     if (!channel) input.type = type.id;
-    if (!channel || configChanged) {
+    if (!channel || configChanged || channel.config_unreadable) {
+      // A config that cannot be read goes in whole, like a new channel's:
+      // what is stored is nothing, so keeping it would keep nothing.
       input.config = {};
       for (const field of fields) input.config[field.key] = (values[field.key] ?? '').trim();
     }
@@ -219,6 +221,7 @@ function ChannelForm({ type, channel, onBack, onBusy, onCancel, onSaved }: FormP
         )}
       </div>
       {type.managed && <p class="st-note">{t('settings.channels.form.managed')}</p>}
+      {channel?.config_unreadable && <Banner tone="critical">{t('settings.channels.form.unreadable')}</Banner>}
 
       {fields.map((field, index) => {
         const stored = channel && field.secret ? channel.config[field.key] : undefined;

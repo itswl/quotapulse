@@ -186,7 +186,15 @@ Credentials and channel settings are sealed with AES-256-GCM under a key derived
 from `QUOTAPULSE_SECRET`, or from a key file created next to the database on first
 start. The key file means a stolen database backup is useless on its own; it does
 not protect against someone who can read the whole data directory, and nothing
-here pretends otherwise.
+here pretends otherwise. A start that finds the key file missing makes a new one
+only when the database holds no sealed value yet; otherwise it refuses and
+removes what it made, because the old values would stay unreadable for good and
+whatever was saved next would be sealed under the new key — no single key would
+read the database again. `export` is the exception: it runs with a key that is
+written nowhere, so that what can be read without the credentials can still be
+saved. A credential or a channel setting that cannot be opened is flagged where
+it is shown (`credential_unreadable`, `config_unreadable`) rather than failing
+the list, and can be entered again.
 
 ## Configuration
 
