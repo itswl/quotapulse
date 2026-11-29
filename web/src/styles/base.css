@@ -14,6 +14,36 @@ html {
   scrollbar-gutter: stable;
   /* a touch gets its answer from the control's own pressed state */
   -webkit-tap-highlight-color: transparent;
+  /* An explicit colour for the root: Safari tints the area behind its bars
+     from it when it finds nothing else at the edge of the page. */
+  background: var(--bg);
+}
+
+/* Safari 26 ignores theme-color. Instead it tints its own bars with the colour
+   of a fixed element a few pixels from the edge of the viewport, and it picks
+   up a change of that colour. These two are invisible — masked to nothing —
+   but carry the page's colour, so the browser's bars follow a theme change at
+   once. The measurements follow what the community found Safari samples:
+   within a few pixels of the edge, most of the width, a short band. */
+.chrome-tint {
+  position: fixed;
+  left: 50%;
+  z-index: 1000;
+  width: 89%;
+  height: 11px;
+  transform: translateX(-50%);
+  background: var(--bg);
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(to right, transparent, transparent);
+  mask-image: linear-gradient(to right, transparent, transparent);
+}
+
+.chrome-tint--top {
+  top: 4px;
+}
+
+.chrome-tint--bottom {
+  bottom: 3px;
 }
 
 /* A phone is read from further away than its size suggests: the whole type
