@@ -2,6 +2,9 @@
 /quotapulse
 *.test
 *.out
+# Built from tools/legacy-import when a migration is needed (see
+# docs/migrating-from-0.x.md); never committed.
+tools/legacy-import/legacy-import
 
 # The dashboard's build output is produced by CI and the container build,
 # never committed. The .gitkeep keeps the directory the binary embeds.
