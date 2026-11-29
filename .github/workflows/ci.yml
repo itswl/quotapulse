@@ -35,7 +35,7 @@ jobs:
 
       - name: Formatting
         run: |
-          unformatted=$(gofmt -l cmd internal web tools)
+          unformatted=$(gofmt -l cmd internal web tools skill.go)
           if [ -n "$unformatted" ]; then
             echo "These files are not gofmt-clean:" >&2
             echo "$unformatted" >&2
