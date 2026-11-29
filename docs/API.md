@@ -412,6 +412,15 @@ An agent should call `attention` first, and `list_meters` before starting work t
 will lean on an account: each meter carries a one-word `headroom` — `ok`, `low`,
 `exhausted` or `unknown`.
 
+- **The skill.** When to call the tools, and how to read the answers, is written
+  down in a skill, which the server serves itself. A client that speaks the MCP
+  Skills extension (`io.modelcontextprotocol/skills`) is offered one skill,
+  `quotapulse`, with a manifest of its files; any client can read the same files
+  as resources with the `read` scope: `skill://quotapulse/SKILL.md` and
+  `skill://quotapulse/references/{dates,http}.md`. They are the files under
+  [`.agents/skills/quotapulse`](../.agents/skills/quotapulse/SKILL.md) in this
+  repository, so an agent working in the checkout reads them from disk.
+
 - **By id or by name.** A tool that takes a meter, an account, a date, a channel
   or a token accepts its `id`, or its name when exactly one has that name.
 - **Deleting is marked.** A tool that removes something for good — `delete_date`,

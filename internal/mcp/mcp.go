@@ -34,7 +34,8 @@ Start with "attention": it lists what is open right now and what is coming up.
 Before starting work that will consume a lot of an API or a plan, call "list_meters" and read "headroom" for the account you intend to use; prefer one that says "ok".
 Amounts are in each meter's own unit — a currency code, "%", or a label such as "calls". Never add amounts across different units.
 Times are RFC 3339 in UTC; dates are YYYY-MM-DD in the user's time zone, which every result names.
-Tools that change something exist only if the token allows it. With an admin token there are also tools for accounts, meters, notification channels, tokens, settings, export and backup; one that deletes something says so in its description.`
+Tools that change something exist only if the token allows it. With an admin token there are also tools for accounts, meters, notification channels, tokens, settings, export and backup; one that deletes something says so in its description.
+The "quotapulse" skill carries the workflow for longer tasks: load it before one that is not a single call. A client with the Skills extension lists it; any client can read skill://quotapulse/SKILL.md, and the references under skill://quotapulse/, as resources.`
 
 var schemas = sdk.NewSchemaCache()
 
@@ -137,10 +138,30 @@ type tools struct {
 }
 
 func newServer(t *tools) *sdk.Server {
+	options := &sdk.ServerOptions{Instructions: instructions, Logger: t.protocol, SchemaCache: schemas}
+	// The skill goes with the read tools: it is guidance for using them, and
+	// a token that cannot read cannot use it either. An extension has to be
+	// declared before the server exists, so the skill is loaded first.
+	var skill *servedSkill
+	if t.allows(core.ScopeRead) {
+		var err error
+		if skill, err = loadSkill(); err != nil {
+			t.log.Error("the skill is not offered", "error", err)
+		}
+	}
+	if skill != nil {
+		options.Capabilities = &sdk.ServerCapabilities{}
+		skill.declare(options.Capabilities)
+	}
 	server := sdk.NewServer(
 		&sdk.Implementation{Name: "quotapulse", Title: "QuotaPulse", Version: buildinfo.Version},
-		&sdk.ServerOptions{Instructions: instructions, Logger: t.protocol, SchemaCache: schemas},
+		options,
 	)
+	if skill != nil {
+		if err := skill.serve(server); err != nil {
+			t.log.Error("the skill is not offered", "error", err)
+		}
+	}
 	if t.allows(core.ScopeRead) {
 		add(t, server, readOnly("attention", "What needs attention",
 			"What is open right now and what is coming up. Call this first. Returns the overall status, every open incident with a plain-language headline, the dates inside the look-ahead window, and whether notifications are muted."),

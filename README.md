@@ -153,7 +153,10 @@ The tools say what they return. When to call them, and how to read the answers
 honestly, is in a skill: [`.agents/skills/quotapulse`](.agents/skills/quotapulse/SKILL.md).
 For example, a runway is a forecast and a quota is not money. The skill also
 checks an account before a costly job and turns "Mom's lunar birthday" into the
-right rule. Install it with `npx skills add itswl/quotapulse`, or copy the
+right rule. An MCP client that speaks the **Skills extension** gets it from
+`/mcp` as the `quotapulse` skill, with nothing to install; any other client can
+read the same files as resources under `skill://quotapulse/`. To use it
+elsewhere, install it with `npx skills add itswl/quotapulse`, or copy the
 directory into your agent's skills folder.
 
 ## Reporting from a script
