@@ -192,11 +192,25 @@ func writable(dir string) error {
 }
 
 // open opens the database in the data directory and builds an engine on it.
-func open(cfg config, log *slog.Logger) (*engine.Engine, *secret.Keyring, error) {
+//
+// createKey says whether a missing key file may be made. serve, import and
+// reset-password make it, and then refuse to go on when the database already
+// holds credentials — see freshKey. export does not make it: it reads with a
+// key that is written nowhere, so that a lost key does not also cost the
+// export of everything that can be read without it.
+func open(cfg config, log *slog.Logger, createKey bool) (*engine.Engine, *secret.Keyring, error) {
 	if err := writable(cfg.DataDir); err != nil {
 		return nil, nil, err
 	}
-	keys, err := secret.Load(cfg.Secret, cfg.DataDir)
+	var (
+		keys *secret.Keyring
+		err  error
+	)
+	if createKey {
+		keys, err = secret.Load(cfg.Secret, cfg.DataDir)
+	} else {
+		keys, err = secret.LoadWithoutCreating(cfg.Secret, cfg.DataDir)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -204,10 +218,43 @@ func open(cfg config, log *slog.Logger) (*engine.Engine, *secret.Keyring, error)
 	if err != nil {
 		return nil, nil, err
 	}
+	if keys.CreatedKeyFile() {
+		dbFile := filepath.Join(cfg.DataDir, "quotapulse.db")
+		if err := freshKey(st, keys.KeyFile(), dbFile); err != nil {
+			st.Close()
+			return nil, nil, err
+		}
+		log.Info("created the key file; back it up with the data directory", "path", keys.KeyFile())
+	}
 	fetcher := provider.NewClient()
 	fetcher.UserAgent = buildinfo.UserAgent()
 	e := engine.New(engine.Options{Store: st, Fetcher: fetcher, Sender: notify.NewSender(), Log: log, Mute: cfg.Mute})
 	return e, keys, nil
+}
+
+// freshKey stops a start that has just made a key file although the database
+// already holds credentials sealed with a key of their own. Going on would
+// leave them unreadable for good — and seal whatever is saved next under the
+// new key, so that no single key could read the database again. The file just
+// made is removed, so that the next start sees the situation as it is instead
+// of taking it for the original.
+func freshKey(st *store.Store, keyFile, dbFile string) error {
+	n, err := st.SealedValues(context.Background())
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil
+	}
+	_ = os.Remove(keyFile)
+	things := "credentials"
+	if n == 1 {
+		things = "credential"
+	}
+	return fmt.Errorf("%s was missing, and the database already holds %d stored %s that a new key could not read, "+
+		"so no new key was kept. Restore the key file from your backup, or set QUOTAPULSE_SECRET to the key they "+
+		"were sealed with. To start over without them instead, move %s away and let a new database be created",
+		keyFile, n, things, dbFile)
 }
 
 // firstRun gives a brand-new database its starting settings and, if one was
@@ -261,7 +308,7 @@ func serve(cfg config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	e, keys, err := open(cfg, log)
+	e, keys, err := open(cfg, log, true)
 	if err != nil {
 		return err
 	}
@@ -330,7 +377,7 @@ func resetPassword(cfg config) error {
 	if cfg.Password != "" {
 		return errors.New("the password is QUOTAPULSE_PASSWORD: change it there and restart")
 	}
-	e, _, err := open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e, _, err := open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), true)
 	if err != nil {
 		return err
 	}
@@ -453,7 +500,7 @@ func runExport(cfg config, args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	e, _, err := open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e, _, err := open(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), false)
 	if err != nil {
 		return err
 	}
@@ -495,7 +542,7 @@ func runImport(cfg config, args []string) error {
 		return err
 	}
 	log := newLogger(cfg)
-	e, _, err := open(cfg, log)
+	e, _, err := open(cfg, log, true)
 	if err != nil {
 		return err
 	}

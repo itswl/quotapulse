@@ -51,41 +51,64 @@ type Keyring struct {
 	// salt stretches the dashboard password (see Verifier).
 	salt []byte
 	// keyFile is where the master key was read from; empty when it came
-	// from QUOTAPULSE_SECRET.
+	// from QUOTAPULSE_SECRET or was made for this process alone. created
+	// says whether this process made the file.
 	keyFile string
+	created bool
 }
 
 // Load builds the keyring from a passphrase, or from the key file in dataDir
 // when the passphrase is empty, creating the file if it does not exist.
+// CreatedKeyFile then says so, which is what a caller needs to know before
+// going on with a database that may hold credentials sealed with another key.
 func Load(passphrase, dataDir string) (*Keyring, error) {
-	var master []byte
-	var from string
 	if passphrase != "" {
 		stretched, err := pbkdf2.Key(sha256.New, passphrase, []byte(stretchSalt), stretchIterations, 32)
 		if err != nil {
 			return nil, err
 		}
-		master = stretched
-	} else {
-		from = filepath.Join(dataDir, keyFile)
-		key, err := loadOrCreateKeyFile(from)
-		if err != nil {
-			return nil, err
-		}
-		master = key
+		return fromMaster(stretched)
 	}
-	k, err := fromMaster(master)
+	from := filepath.Join(dataDir, keyFile)
+	key, created, err := loadOrCreateKeyFile(from)
 	if err != nil {
 		return nil, err
 	}
-	k.keyFile = from
+	k, err := fromMaster(key)
+	if err != nil {
+		return nil, err
+	}
+	k.keyFile, k.created = from, created
 	return k, nil
 }
 
+// LoadWithoutCreating is Load for a process that must not leave a key file
+// behind: export, which reads a database whose key may be lost. With no
+// passphrase and no key file it returns a keyring that is written nowhere;
+// sealed values then come back as ErrUnreadable, which is what they are.
+func LoadWithoutCreating(passphrase, dataDir string) (*Keyring, error) {
+	if passphrase != "" {
+		return Load(passphrase, dataDir)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, keyFile)); errors.Is(err, os.ErrNotExist) {
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			return nil, err
+		}
+		return fromMaster(key)
+	}
+	return Load("", dataDir)
+}
+
 // KeyFile is the file the master key was read from, or "" when it came from
-// QUOTAPULSE_SECRET. The backups leave it out on purpose (see the package
-// comment), so whatever restores them needs it from elsewhere.
+// QUOTAPULSE_SECRET or was made for this process alone. The backups leave it
+// out on purpose (see the package comment), so whatever restores them needs
+// it from elsewhere.
 func (k *Keyring) KeyFile() string { return k.keyFile }
+
+// CreatedKeyFile reports whether Load made the key file because there was
+// none.
+func (k *Keyring) CreatedKeyFile() bool { return k.created }
 
 // FromPassphrase is Load without the file fallback; tests use it.
 func FromPassphrase(passphrase string) *Keyring {
@@ -123,24 +146,26 @@ func fromMaster(master []byte) (*Keyring, error) {
 	return &Keyring{aead: aead, session: sessionKey, salt: salt}, nil
 }
 
-func loadOrCreateKeyFile(path string) ([]byte, error) {
+// loadOrCreateKeyFile reads the key file, or makes one when there is none;
+// created says which.
+func loadOrCreateKeyFile(path string) (key []byte, created bool, err error) {
 	raw, err := os.ReadFile(path)
 	if err == nil {
 		key, decodeErr := hex.DecodeString(strings.TrimSpace(string(raw)))
 		if decodeErr != nil || len(key) != 32 {
-			return nil, fmt.Errorf("%s is not a valid key file; restore it from a backup or set QUOTAPULSE_SECRET", path)
+			return nil, false, fmt.Errorf("%s is not a valid key file; restore it from a backup or set QUOTAPULSE_SECRET", path)
 		}
-		return key, nil
+		return key, false, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read key file: %w", err)
+		return nil, false, fmt.Errorf("read key file: %w", err)
 	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
+	key = make([]byte, 32)
+	if _, err = rand.Read(key); err != nil {
+		return nil, false, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("create data directory: %w", err)
+		return nil, false, fmt.Errorf("create data directory: %w", err)
 	}
 	// O_EXCL: two processes starting at once must not each write their own key.
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -148,13 +173,13 @@ func loadOrCreateKeyFile(path string) ([]byte, error) {
 		if errors.Is(err, os.ErrExist) {
 			return loadOrCreateKeyFile(path)
 		}
-		return nil, fmt.Errorf("create key file: %w", err)
+		return nil, false, fmt.Errorf("create key file: %w", err)
 	}
 	defer file.Close()
 	if _, err := file.WriteString(hex.EncodeToString(key) + "\n"); err != nil {
-		return nil, fmt.Errorf("write key file: %w", err)
+		return nil, false, fmt.Errorf("write key file: %w", err)
 	}
-	return key, nil
+	return key, true, nil
 }
 
 // Seal encrypts a value for storage.

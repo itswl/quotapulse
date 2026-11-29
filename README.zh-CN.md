@@ -164,7 +164,9 @@ docker compose exec quotapulse /quotapulse export --secrets > backup.json
 ```
 
 所有东西都在数据目录里。备份时整个目录一起备 —— 包括密钥文件，否则保存的凭据
-解不开。
+解不开。万一密钥文件丢了，服务器会拒绝启动，而不是在已有凭据的数据库上新建一把
+密钥 —— 那样之后保存的东西用哪把密钥都读不出来。`quotapulse export` 仍可运行：它用
+一把不落盘的临时密钥，把不依赖凭据就能读到的都导出来。
 
 ## 更多
 

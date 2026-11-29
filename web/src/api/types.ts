@@ -190,6 +190,8 @@ export interface Channel {
   id: string;
   name: string;
   type: string;
+  /** The saved settings cannot be decrypted; they have to be entered again. */
+  config_unreadable: boolean;
   topics: Topic[];
   min_severity: Severity;
   enabled: boolean;

@@ -29,9 +29,14 @@ func (s *Store) scanChannel(row interface{ Scan(...any) error }) (core.Channel, 
 		return c, err
 	}
 	c.Config = map[string]string{}
-	// Unreadable config leaves the channel listed with nothing in it; a send
-	// then fails with a message saying what to do.
-	_ = s.keys.OpenJSON(sealed, &c.Config)
+	// A config sealed with another secret is not an error to fail the whole
+	// list on, any more than an account's credential is: the channel is
+	// shown, flagged, and its settings can be entered again. A send through
+	// it fails at once rather than trying an empty config.
+	if err := s.keys.OpenJSON(sealed, &c.Config); err != nil {
+		c.Config = map[string]string{}
+		c.Unreadable = true
+	}
 	_ = json.Unmarshal([]byte(topics), &c.Topics)
 	if c.Topics == nil {
 		c.Topics = []string{}

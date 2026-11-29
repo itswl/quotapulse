@@ -179,7 +179,9 @@ func Export(ctx context.Context, e *engine.Engine, opts ExportOptions) (Bundle, 
 			continue
 		}
 		item := Channel{Name: c.Name, Type: c.Type, Topics: c.Topics, MinSeverity: c.MinSeverity, Enabled: c.Enabled}
-		if opts.Secrets {
+		// A config that cannot be read is left out rather than exported
+		// empty: an empty one would look like a channel that needs nothing.
+		if opts.Secrets && !c.Unreadable {
 			item.Config = c.Config
 		}
 		out.Channels = append(out.Channels, item)

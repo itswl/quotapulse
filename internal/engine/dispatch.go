@@ -107,6 +107,11 @@ func (e *Engine) deliver(ctx context.Context, d core.Delivery) {
 
 // send delivers one message through one channel.
 func (e *Engine) send(ctx context.Context, channel core.Channel, msg notify.Message) error {
+	if channel.Unreadable {
+		// Retrying cannot help: the settings were sealed with a key that is
+		// no longer in use. The channel is flagged wherever it is shown.
+		return &notify.PermanentError{Reason: "the saved settings cannot be decrypted: the server's master secret is not the one they were saved with. Enter them again."}
+	}
 	if channel.Type == notify.TypeWebPush {
 		if _, err := e.pushKeys(ctx); err != nil {
 			return err

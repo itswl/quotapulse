@@ -110,6 +110,51 @@ func TestPassphraseIsStable(t *testing.T) {
 	}
 }
 
+func TestLoadWithoutCreatingLeavesNoKeyFileBehind(t *testing.T) {
+	dir := t.TempDir()
+	keys, err := LoadWithoutCreating("", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys.KeyFile() != "" || keys.CreatedKeyFile() {
+		t.Errorf("a keyring made for this process names a file: %q, created=%v", keys.KeyFile(), keys.CreatedKeyFile())
+	}
+	if _, err := os.Stat(filepath.Join(dir, keyFile)); !os.IsNotExist(err) {
+		t.Fatalf("a key file was written: %v", err)
+	}
+	// It is a key like any other for the process that holds it.
+	sealed, err := keys.Seal([]byte("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := keys.Open(sealed); err != nil || string(opened) != "payload" {
+		t.Fatalf("the ephemeral key: %s, %v", opened, err)
+	}
+
+	// With a passphrase there is no file either way.
+	if k, err := LoadWithoutCreating("passphrase", dir); err != nil || k.KeyFile() != "" || k.CreatedKeyFile() {
+		t.Fatalf("a passphrase keyring: %q %v %v", k.KeyFile(), k.CreatedKeyFile(), err)
+	}
+
+	// Once Load has made the file, it is read like any other, and not
+	// reported as made.
+	made, err := Load("", dir)
+	if err != nil || !made.CreatedKeyFile() {
+		t.Fatalf("Load did not report the file it made: %v %v", made.CreatedKeyFile(), err)
+	}
+	read, err := LoadWithoutCreating("", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.KeyFile() != filepath.Join(dir, keyFile) || read.CreatedKeyFile() {
+		t.Errorf("an existing key file: %q, created=%v", read.KeyFile(), read.CreatedKeyFile())
+	}
+	sealed, _ = made.Seal([]byte("payload"))
+	if opened, err := read.Open(sealed); err != nil || string(opened) != "payload" {
+		t.Error("the key read back is not the one that was made")
+	}
+}
+
 func TestSession(t *testing.T) {
 	k := FromPassphrase("x")
 	now := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)

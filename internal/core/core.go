@@ -321,10 +321,14 @@ type Channel struct {
 	Name string `json:"name"`
 	Type string `json:"type"`
 	// Config is driver-specific and holds secrets (webhook URLs, tokens).
-	Config      map[string]string `json:"-"`
-	Topics      []string          `json:"topics"`
-	MinSeverity Severity          `json:"min_severity"`
-	Enabled     bool              `json:"enabled"`
+	Config map[string]string `json:"-"`
+	// Unreadable is set when the stored config could not be decrypted: the
+	// channel is shown and its settings can be entered again, but nothing is
+	// sent through it until they are.
+	Unreadable  bool     `json:"config_unreadable"`
+	Topics      []string `json:"topics"`
+	MinSeverity Severity `json:"min_severity"`
+	Enabled     bool     `json:"enabled"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
