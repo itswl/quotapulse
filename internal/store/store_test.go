@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -783,5 +784,368 @@ func TestTheDatabaseFileIsPrivate(t *testing.T) {
 	}
 	if mode := info.Mode().Perm(); mode&0o077 != 0 {
 		t.Errorf("the database is readable by others: %v", mode)
+	}
+}
+
+func TestOpenKeepsThePathAndRefusesOneItCannotCreate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data", "quotapulse.db")
+	s, err := Open(path, secret.FromPassphrase("test"))
+	must(t, err)
+	defer s.Close()
+	if s.Path() != path {
+		t.Fatalf("Path = %q, want %q", s.Path(), path)
+	}
+	// A database cannot live under a file, and the error says so.
+	blocker := filepath.Join(t.TempDir(), "file")
+	must(t, os.WriteFile(blocker, nil, 0o600))
+	if _, err := Open(filepath.Join(blocker, "quotapulse.db"), secret.FromPassphrase("test")); err == nil || !strings.Contains(err.Error(), "create data directory") {
+		t.Fatalf("a path under a file: %v", err)
+	}
+}
+
+func TestSecretsAreSealedAndSayWhetherThereIsOne(t *testing.T) {
+	s := open(t)
+	var got map[string]string
+	if ok, err := s.Secret(ctx, "oauth", &got); err != nil || ok {
+		t.Fatalf("a secret that was never set: %+v, %v, %v", got, ok, err)
+	}
+	want := map[string]string{"refresh_token": "rt-test-1001"}
+	must(t, s.SetSecret(ctx, "oauth", want))
+	if raw, _, _ := s.State(ctx, "oauth"); strings.Contains(raw, want["refresh_token"]) {
+		t.Fatalf("the secret is stored in the clear: %q", raw)
+	}
+	var back map[string]string
+	if ok, err := s.Secret(ctx, "oauth", &back); err != nil || !ok || back["refresh_token"] != "rt-test-1001" {
+		t.Fatalf("loaded = %+v, %v, %v", back, ok, err)
+	}
+	// A value that cannot be JSON is refused before anything is sealed,
+	// and what was there stays.
+	if err := s.SetSecret(ctx, "oauth", make(chan int)); err == nil {
+		t.Fatal("a channel was sealed as a secret")
+	}
+	if ok, err := s.Secret(ctx, "oauth", &back); err != nil || !ok || back["refresh_token"] != "rt-test-1001" {
+		t.Fatalf("the old secret = %+v, %v, %v", back, ok, err)
+	}
+}
+
+// A secret sealed with another secret is an error, never an empty value that
+// a caller might mistake for one that was never set.
+func TestASecretSealedWithAnotherSecretIsAnError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quotapulse.db")
+	s, err := Open(path, secret.FromPassphrase("first"))
+	must(t, err)
+	must(t, s.SetSecret(ctx, "oauth", map[string]string{"refresh_token": "rt-test-1001"}))
+	must(t, s.Close())
+
+	s, err = Open(path, secret.FromPassphrase("second"))
+	must(t, err)
+	defer s.Close()
+	var got map[string]string
+	if ok, err := s.Secret(ctx, "oauth", &got); ok || !errors.Is(err, secret.ErrUnreadable) {
+		t.Fatalf("opened with another secret: %+v, %v, %v", got, ok, err)
+	}
+}
+
+func TestSettingsWithoutFXReadAsNoRatesAndDamagedOnesAreAnError(t *testing.T) {
+	s := open(t)
+	// Settings written before FX existed carry no map; the reader wants one.
+	must(t, s.SetState(ctx, settingsKey, `{"timezone": "UTC", "fx": null}`))
+	got, err := s.Settings(ctx)
+	must(t, err)
+	if got.FX == nil || len(got.FX) != 0 || got.Timezone != "UTC" || got.SampleSeconds != 1800 {
+		t.Fatalf("settings = %+v", got)
+	}
+	// Settings that are not JSON are an error, not silently the defaults.
+	must(t, s.SetState(ctx, settingsKey, `{"timezone": `))
+	if _, err := s.Settings(ctx); err == nil {
+		t.Fatal("damaged settings read as the defaults")
+	}
+}
+
+func TestScheduleAccountMovesTheNextSample(t *testing.T) {
+	s := open(t)
+	a := newAccount(t, s, "DeepSeek")
+	_, err := s.SaveOutcome(ctx, a.ID, Outcome{At: t0, NextAt: t0.Add(6 * time.Hour), Samples: []provider.Sample{sample("balance", 1)}})
+	must(t, err)
+	if due, _ := s.DueAccounts(ctx, t0.Add(time.Hour)); len(due) != 0 {
+		t.Fatalf("sampled just now, and due: %+v", due)
+	}
+	// "Sample now" is nothing more than the next sample time moved to now.
+	must(t, s.ScheduleAccount(ctx, a.ID, t0.Add(time.Minute)))
+	due, err := s.DueAccounts(ctx, t0.Add(time.Minute))
+	must(t, err)
+	if len(due) != 1 || due[0].ID != a.ID || due[0].NextAt == nil || !due[0].NextAt.Equal(t0.Add(time.Minute)) || due[0].Status != core.StatusOK {
+		t.Fatalf("due = %+v", due)
+	}
+	if err := s.ScheduleAccount(ctx, "acc_missing", t0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("schedule a missing account: %v", err)
+	}
+}
+
+func TestTwoAccountsCannotShareANameEvenAfterARename(t *testing.T) {
+	s := open(t)
+	newAccount(t, s, "DeepSeek")
+	b := newAccount(t, s, "Moonshot")
+	b.Name = "DEEPSEEK"
+	if err := s.UpdateAccount(ctx, b, t0); !errors.Is(err, ErrConflict) {
+		t.Fatalf("renamed onto a taken name: %v", err)
+	}
+	if back, _ := s.Account(ctx, b.ID); back.Name != "Moonshot" {
+		t.Fatalf("the rename was kept: %+v", back)
+	}
+}
+
+func TestASampleWithoutANameIsShownUnderItsKey(t *testing.T) {
+	s := open(t)
+	a := newAccount(t, s, "DeepSeek")
+	meters, err := s.SaveOutcome(ctx, a.ID, Outcome{At: t0, NextAt: t0, Language: "zh", Samples: []provider.Sample{
+		{Key: "cache_hit_rate", Kind: core.Counter, Unit: "%", Value: 0.4},
+	}})
+	must(t, err)
+	if len(meters) != 1 || meters[0].Name != "cache_hit_rate" || meters[0].Sort != 0 {
+		t.Fatalf("meters = %+v", meters)
+	}
+}
+
+func TestDeleteMeterRemovesTheHistoryAndRefusesWhatIsNotThere(t *testing.T) {
+	s := open(t)
+	m := pushed(t, s, "gone")
+	must(t, s.Record(ctx, &m, core.Reading{At: t0, Value: 1}, nil))
+	// An incident about it is history, and stays: the log still reads after
+	// the meter is gone.
+	about := incident("inc_gone", m.ID, core.IncidentLevel, "", t0)
+	must(t, s.SaveIncident(ctx, about))
+
+	must(t, s.DeleteMeter(ctx, m.ID))
+	if _, err := s.Meter(ctx, m.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the meter is still there: %v", err)
+	}
+	if n, _ := s.ReadingCount(ctx, m.ID); n != 0 {
+		t.Fatalf("the history outlived its meter: %d rows", n)
+	}
+	if got, err := s.Incident(ctx, about.ID); err != nil || got.Title != "DeepSeek" {
+		t.Fatalf("the incident was dropped with its meter: %+v, %v", got, err)
+	}
+	if err := s.DeleteMeter(ctx, m.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second delete: %v", err)
+	}
+	if all, _ := s.Meters(ctx); len(all) != 0 {
+		t.Fatalf("meters = %+v", all)
+	}
+}
+
+func TestImportedReadingsFoldLikeLiveOnes(t *testing.T) {
+	s := open(t)
+	m := pushed(t, s, "imported")
+	at := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
+	var readings []core.Reading
+	for h := 0; h < 5; h++ {
+		readings = append(readings, core.Reading{At: at(h), Value: 100})
+	}
+	readings = append(readings, core.Reading{At: at(5), Value: 90},
+		core.Reading{At: at(6), Value: 40, Limit: core.Ptr(50.0), ResetsAt: core.Ptr(at(24))})
+	must(t, s.ImportReadings(ctx, &m, readings))
+	got := rows(t, s, m.ID)
+	if len(got) != 4 || !got[0].At.Equal(at(0)) || !got[1].At.Equal(at(4)) || got[1].Value != 100 || !got[2].At.Equal(at(5)) || !got[3].At.Equal(at(6)) {
+		t.Fatalf("imported rows = %+v", got)
+	}
+	// The meter ends at the last reading, as if it had been sampled live.
+	stored, _ := s.Meter(ctx, m.ID)
+	if *stored.Value != 40 || *stored.Limit != 50 || !stored.ResetsAt.Equal(at(24)) || !stored.SampledAt.Equal(at(6)) {
+		t.Fatalf("meter = %+v", stored)
+	}
+	if *m.Value != 40 || !m.SampledAt.Equal(at(6)) {
+		t.Fatalf("the meter in hand = %+v", m)
+	}
+}
+
+func TestChannelsAreListedByNameAndEditedAsAWhole(t *testing.T) {
+	s := open(t)
+	zulip := core.Channel{Name: "Zulip", Type: "zulip", Config: map[string]string{"url": "https://hook.example/0001"}, Enabled: true}
+	telegram := core.Channel{Name: "Telegram", Type: "telegram", Config: map[string]string{}}
+	must(t, s.CreateChannel(ctx, &zulip, t0))
+	must(t, s.CreateChannel(ctx, &telegram, t0))
+	list, err := s.Channels(ctx)
+	must(t, err)
+	if len(list) != 2 || list[0].ID != telegram.ID || list[1].ID != zulip.ID {
+		t.Fatalf("channels = %+v", list)
+	}
+	// A channel with no topics lists with an empty list, not nil.
+	if list[0].Topics == nil || len(list[0].Topics) != 0 {
+		t.Fatalf("topics = %v", list[0].Topics)
+	}
+
+	telegram.Name, telegram.Topics = "Telegram admins", []string{core.TopicSystem}
+	telegram.Config, telegram.MinSeverity, telegram.Enabled = map[string]string{"chat_id": "-100"}, core.Critical, false
+	must(t, s.UpdateChannel(ctx, telegram, t0.Add(time.Hour)))
+	back, err := s.Channel(ctx, telegram.ID)
+	must(t, err)
+	if back.Name != "Telegram admins" || back.Config["chat_id"] != "-100" || len(back.Topics) != 1 || back.Topics[0] != core.TopicSystem || back.MinSeverity != core.Critical || back.Enabled {
+		t.Fatalf("updated = %+v", back)
+	}
+	if !back.CreatedAt.Equal(t0) || !back.UpdatedAt.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("timestamps = %s, %s", back.CreatedAt, back.UpdatedAt)
+	}
+	// The name stays unique whatever the case, and a missing channel is not
+	// found rather than silently unchanged.
+	zulip.Name = "TELEGRAM ADMINS"
+	if err := s.UpdateChannel(ctx, zulip, t0); !errors.Is(err, ErrConflict) {
+		t.Fatalf("two channels with one name: %v", err)
+	}
+	if err := s.UpdateChannel(ctx, core.Channel{ID: "chn_missing", Config: map[string]string{}}, t0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update a missing channel: %v", err)
+	}
+	if err := s.DeleteChannel(ctx, "chn_missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete a missing channel: %v", err)
+	}
+}
+
+func TestTheDeliveryLogFiltersByChannelAndKnowsWhatIsNotThere(t *testing.T) {
+	s := open(t)
+	enqueue := func(channel string) core.Delivery {
+		t.Helper()
+		d := core.Delivery{IncidentID: "inc_1", Event: core.EventOpened, ChannelID: channel, Message: []byte(`{}`), NotBefore: t0, CreatedAt: t0}
+		must(t, s.Enqueue(ctx, &d))
+		return d
+	}
+	enqueue("chn_a")
+	b := enqueue("chn_b")
+	a2 := enqueue("chn_a")
+
+	byChannel, err := s.Deliveries(ctx, DeliveryFilter{ChannelID: "chn_a"})
+	must(t, err)
+	if len(byChannel) != 2 || byChannel[0].ID != a2.ID {
+		t.Fatalf("by channel = %+v", byChannel)
+	}
+	both, _ := s.Deliveries(ctx, DeliveryFilter{IncidentID: "inc_1", ChannelID: "chn_b", BeforeID: b.ID + 1})
+	if len(both) != 1 || both[0].ID != b.ID {
+		t.Fatalf("every filter at once = %+v", both)
+	}
+	if err := s.SaveDelivery(ctx, core.Delivery{ID: 999}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("saving a delivery that is not there: %v", err)
+	}
+}
+
+// A backup carries token hashes, never plaintext: restoring one must leave
+// every key an agent already holds working.
+func TestARestoredTokenAuthenticatesFromItsHashAlone(t *testing.T) {
+	source := open(t)
+	tok := core.Token{Name: "hermes", Scopes: []string{core.ScopeRead, core.ScopeIngest}, ExpiresAt: core.Ptr(t0.Add(24 * time.Hour))}
+	plaintext, err := source.CreateToken(ctx, &tok, t0)
+	must(t, err)
+	hashes, err := source.TokenHashes(ctx)
+	must(t, err)
+	if len(hashes) != 1 || hashes[tok.ID] != secret.HashToken(plaintext) {
+		t.Fatalf("hashes = %v", hashes)
+	}
+
+	target := open(t)
+	if empty, err := target.TokenHashes(ctx); err != nil || len(empty) != 0 {
+		t.Fatalf("hashes of a fresh install = %v, %v", empty, err)
+	}
+	var restored core.Token
+	restored.Name, restored.Scopes, restored.ExpiresAt = tok.Name, tok.Scopes, tok.ExpiresAt
+	must(t, target.RestoreToken(ctx, &restored, hashes[tok.ID], tok.Prefix, t0))
+	if restored.ID == "" || restored.ID == tok.ID || restored.Prefix != tok.Prefix || !restored.CreatedAt.Equal(t0) {
+		t.Fatalf("restored = %+v", restored)
+	}
+	got, ok := target.Authenticate(ctx, plaintext, t0.Add(time.Hour))
+	if !ok || got.ID != restored.ID || got.Name != "hermes" || got.Prefix != tok.Prefix || !got.Allows(core.ScopeIngest) || !got.ExpiresAt.Equal(*tok.ExpiresAt) {
+		t.Fatalf("the restored token authenticated = %+v, %v", got, ok)
+	}
+	if _, ok := target.Authenticate(ctx, plaintext, t0.Add(24*time.Hour)); ok {
+		t.Fatal("the restored token lost its expiry")
+	}
+	// Hashes and names are each unique, whatever is restored twice.
+	if err := target.RestoreToken(ctx, &core.Token{Name: "again"}, hashes[tok.ID], tok.Prefix, t0); !errors.Is(err, ErrConflict) {
+		t.Fatalf("the same hash twice: %v", err)
+	}
+	if err := target.RestoreToken(ctx, &core.Token{Name: "HERMES"}, secret.HashToken("qp_other"), "qp_oth…", t0); !errors.Is(err, ErrConflict) {
+		t.Fatalf("the same name twice: %v", err)
+	}
+}
+
+// A token minted with no scopes is kept and lists with an empty list, and
+// allows nothing: forgetting to say is not "everything".
+func TestATokenMintedWithNoScopesGrantsNothing(t *testing.T) {
+	s := open(t)
+	plaintext, err := s.CreateToken(ctx, &core.Token{Name: "nobody"}, t0)
+	must(t, err)
+	got, ok := s.Authenticate(ctx, plaintext, t0)
+	if !ok || got.Scopes == nil || len(got.Scopes) != 0 || got.Allows(core.ScopeRead) {
+		t.Fatalf("authenticated = %+v, %v", got, ok)
+	}
+	list, err := s.Tokens(ctx)
+	must(t, err)
+	if len(list) != 1 || list[0].Scopes == nil || len(list[0].Scopes) != 0 {
+		t.Fatalf("tokens = %+v", list)
+	}
+}
+
+// An incident may be saved without any data; it reads back with an empty
+// map, never null.
+func TestAnIncidentSavedWithoutDataReadsBackWithAnEmptyMap(t *testing.T) {
+	s := open(t)
+	i := incident("inc_plain", "mtr_a", core.IncidentLevel, "", t0)
+	i.Data = nil
+	must(t, s.SaveIncident(ctx, i))
+	got, err := s.Incident(ctx, i.ID)
+	must(t, err)
+	if got.Data == nil || len(got.Data) != 0 || got.Title != "DeepSeek" {
+		t.Fatalf("data = %v", got.Data)
+	}
+}
+
+// mustJSON is for values the program built itself. One that cannot be
+// encoded is a programming error, and fails loudly before anything is stored.
+func TestAValueThatCannotBeJSONPanicsWithItsType(t *testing.T) {
+	defer func() {
+		r, ok := recover().(string)
+		if !ok || !strings.Contains(r, "chan int") {
+			t.Fatalf("panic = %v", r)
+		}
+	}()
+	mustJSON(make(chan int))
+}
+
+func TestABackupCannotReplaceADirectoryOrLandWhereThereIsNone(t *testing.T) {
+	s := open(t)
+	dir := filepath.Join(t.TempDir(), "backup.db")
+	must(t, os.Mkdir(dir, 0o700))
+	keep := filepath.Join(dir, "keep")
+	must(t, os.WriteFile(keep, nil, 0o600))
+	if err := s.Backup(ctx, dir); err == nil {
+		t.Fatal("a backup replaced a directory")
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatal("the directory was touched")
+	}
+	if err := s.Backup(ctx, filepath.Join(t.TempDir(), "missing", "backup.db")); err == nil {
+		t.Fatal("a backup landed in a directory that is not there")
+	}
+}
+
+// Every loader says ErrNotFound for what is not there. A zero value would
+// read as something real, with an empty ID to act on.
+func TestLoadingWhatIsNotThereIsNotFound(t *testing.T) {
+	s := open(t)
+	for _, call := range []struct {
+		name string
+		run  func() error
+	}{
+		{"Account", func() error { _, err := s.Account(ctx, "acc_missing"); return err }},
+		{"AccountByName", func() error { _, err := s.AccountByName(ctx, "Nobody"); return err }},
+		{"Meter", func() error { _, err := s.Meter(ctx, "mtr_missing"); return err }},
+		{"PushedMeter", func() error { _, err := s.PushedMeter(ctx, "key"); return err }},
+		{"MeterByKey", func() error { _, err := s.MeterByKey(ctx, "acc_missing", "key"); return err }},
+		{"Reminder", func() error { _, err := s.Reminder(ctx, "rem_missing"); return err }},
+		{"Incident", func() error { _, err := s.Incident(ctx, "inc_missing"); return err }},
+		{"Channel", func() error { _, err := s.Channel(ctx, "chn_missing"); return err }},
+		{"Delivery", func() error { _, err := s.Delivery(ctx, 1); return err }},
+		{"CustomProvider", func() error { _, err := s.CustomProvider(ctx, "missing"); return err }},
+	} {
+		if err := call.run(); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s of what is not there: %v", call.name, err)
+		}
 	}
 }

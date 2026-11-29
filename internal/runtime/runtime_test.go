@@ -1,12 +1,14 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,7 +38,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{dir: dir, now: time.Date(2026, 11, 16, 2, 0, 0, 0, time.UTC)}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	f.engine = engine.New(engine.Options{Store: st, Log: quiet, Now: func() time.Time { return f.now }})
-	f.runner = New(f.engine, quiet, dir)
+	f.runner = New(f.engine, quiet, dir, "")
 	return f
 }
 
@@ -127,6 +129,46 @@ func TestDailyChoresRunOnceADay(t *testing.T) {
 	}
 }
 
+// The backups leave the key file out on purpose: a stolen backup is useless
+// on its own. The log line names it, so that whoever reads it knows what a
+// restore needs besides the backup.
+func TestTheBackupLogNamesTheKeyFileItLeavesOut(t *testing.T) {
+	dir := t.TempDir()
+	keys, err := secret.Load("", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "quotapulse.db"), keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	runner := New(engine.New(engine.Options{Store: st, Log: log}), log, dir, keys.KeyFile())
+	if _, err := runner.Backup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(dir, "secret.key")
+	if line := logs.String(); !strings.Contains(line, "key_file="+key) && !strings.Contains(line, `key_file="`+key+`"`) {
+		t.Fatalf("the backup log line does not name the key file: %s", line)
+	}
+	// …and the backups directory holds nothing but databases.
+	entries, err := os.ReadDir(filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), ".db") {
+		for _, e := range entries {
+			t.Logf("in backups/: %s", e.Name())
+		}
+		t.Fatal("the backups must hold the database and nothing else")
+	}
+	if _, err := os.Stat(key); err != nil {
+		t.Fatal("the key file must stay where it is:", err)
+	}
+}
+
 func TestNoDataDirectoryMeansNoBackups(t *testing.T) {
 	f := newFixture(t)
 	f.runner.dataDir = ""
@@ -179,7 +221,7 @@ func TestTheLoopsDoTheirWork(t *testing.T) {
 	defer st.Close()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	e := engine.New(engine.Options{Store: st, Log: quiet})
-	runner := New(e, quiet, dir)
+	runner := New(e, quiet, dir, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

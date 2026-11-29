@@ -50,6 +50,9 @@ type Runner struct {
 	engine  *engine.Engine
 	log     *slog.Logger
 	dataDir string
+	// keyFile is the file the master key was read from, which the backups
+	// leave out on purpose; empty when the key came from QUOTAPULSE_SECRET.
+	keyFile string
 
 	mu       sync.Mutex
 	jobs     map[string]*Job
@@ -57,12 +60,13 @@ type Runner struct {
 }
 
 // New prepares a Runner. dataDir is where daily backups are written; empty
-// turns them off.
-func New(e *engine.Engine, log *slog.Logger, dataDir string) *Runner {
+// turns them off. keyFile is named in the backup log line, since a backup
+// does not contain it; empty when the key is not kept in a file.
+func New(e *engine.Engine, log *slog.Logger, dataDir, keyFile string) *Runner {
 	if log == nil {
 		log = slog.Default()
 	}
-	r := &Runner{engine: e, log: log, dataDir: dataDir, jobs: map[string]*Job{}}
+	r := &Runner{engine: e, log: log, dataDir: dataDir, keyFile: keyFile, jobs: map[string]*Job{}}
 	for name, every := range map[string]time.Duration{
 		"sample": pumpEvery, "deliver": pumpEvery, "calendar": clockEvery, "housekeeping": housekeepingEvery,
 	} {
@@ -241,7 +245,9 @@ func (r *Runner) dailyChores(ctx context.Context) error {
 }
 
 // Backup writes a snapshot of the database into the backups directory and
-// removes all but the newest few. It returns the file it wrote.
+// removes all but the newest few. It returns the file it wrote. The key file
+// is left out on purpose — a stolen backup is useless on its own — and the
+// log line names it, so a restore knows what else it needs.
 func (r *Runner) Backup(ctx context.Context) (string, error) {
 	if r.dataDir == "" {
 		return "", nil
@@ -272,6 +278,12 @@ func (r *Runner) Backup(ctx context.Context) (string, error) {
 		_ = os.Remove(filepath.Join(dir, backups[0]))
 		backups = backups[1:]
 	}
-	r.log.Info("backup written", "path", path)
+	attrs := []any{"path", path}
+	if r.keyFile != "" {
+		// The backups hold no key on purpose (see package secret): without
+		// this file they restore the history, not the stored credentials.
+		attrs = append(attrs, "key_file", r.keyFile)
+	}
+	r.log.Info("backup written", attrs...)
 	return path, nil
 }
