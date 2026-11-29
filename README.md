@@ -200,3 +200,7 @@ npm --prefix web run typecheck && npm --prefix web test
 go run ./cmd/quotapulse demo --lang zh                        # try a change
 QUOTAPULSE_WEB_DIR=web/dist go run ./cmd/quotapulse demo      # with `npm --prefix web run watch` alongside
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
