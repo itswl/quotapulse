@@ -172,7 +172,10 @@ script stops running.
 ## Backups
 
 The database is backed up into `data/backups/` once a day; the last seven are
-kept. For a copy you can read, or to move to another machine:
+kept. Those files hold no key on purpose — a stolen backup is useless on its
+own — so they restore the history, not the stored credentials, unless
+`data/secret.key` goes with them (or `QUOTAPULSE_SECRET` is set and kept
+safe). For a copy you can read, or to move to another machine:
 
 ```bash
 docker compose exec quotapulse /quotapulse export --secrets > backup.json

@@ -50,12 +50,16 @@ type Keyring struct {
 	session []byte
 	// salt stretches the dashboard password (see Verifier).
 	salt []byte
+	// keyFile is where the master key was read from; empty when it came
+	// from QUOTAPULSE_SECRET.
+	keyFile string
 }
 
 // Load builds the keyring from a passphrase, or from the key file in dataDir
 // when the passphrase is empty, creating the file if it does not exist.
 func Load(passphrase, dataDir string) (*Keyring, error) {
 	var master []byte
+	var from string
 	if passphrase != "" {
 		stretched, err := pbkdf2.Key(sha256.New, passphrase, []byte(stretchSalt), stretchIterations, 32)
 		if err != nil {
@@ -63,14 +67,25 @@ func Load(passphrase, dataDir string) (*Keyring, error) {
 		}
 		master = stretched
 	} else {
-		fromFile, err := loadOrCreateKeyFile(filepath.Join(dataDir, keyFile))
+		from = filepath.Join(dataDir, keyFile)
+		key, err := loadOrCreateKeyFile(from)
 		if err != nil {
 			return nil, err
 		}
-		master = fromFile
+		master = key
 	}
-	return fromMaster(master)
+	k, err := fromMaster(master)
+	if err != nil {
+		return nil, err
+	}
+	k.keyFile = from
+	return k, nil
 }
+
+// KeyFile is the file the master key was read from, or "" when it came from
+// QUOTAPULSE_SECRET. The backups leave it out on purpose (see the package
+// comment), so whatever restores them needs it from elsewhere.
+func (k *Keyring) KeyFile() string { return k.keyFile }
 
 // FromPassphrase is Load without the file fallback; tests use it.
 func FromPassphrase(passphrase string) *Keyring {
