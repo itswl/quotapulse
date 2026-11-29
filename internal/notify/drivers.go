@@ -467,7 +467,7 @@ func sendTelegram(ctx context.Context, s *Sender, config map[string]string, m Me
 	}
 	if json.Unmarshal(body, &verdict) == nil && !verdict.OK && verdict.Description != "" {
 		if err != nil && !IsPermanent(err) {
-			return fmt.Errorf("Telegram: %s", verdict.Description)
+			return fmt.Errorf("telegram: %s", verdict.Description)
 		}
 		return &PermanentError{Reason: "Telegram refused the message: " + verdict.Description}
 	}

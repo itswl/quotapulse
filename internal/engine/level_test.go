@@ -284,7 +284,6 @@ func TestBudget(t *testing.T) {
 		total += 4.0 / 24
 	}
 	w.must(w.store.ImportReadings(ctx, &meter, readings))
-	total -= 4.0 / 24
 
 	// Month to date is about 61.7; at 4 a day the month ends near 120.
 	w.rules(meter.ID, core.Rules{Budget: ptr(200.0)})
