@@ -151,6 +151,7 @@ Security alerts:
 - secret scanning: stop immediately (see the start of this step).
 
 Issues:
+- An issue whose label says the decision is a person's (here: `human-decision`) is skipped: no fix, no comment, no label change, no close. Name it in the report as skipped.
 - Act only when the label is explicit (bug / dependencies / documentation), the reproduction is complete, the fix touches at most 2 files, and no product decision is involved.
 - Stop when a product decision is needed, the reproduction is unclear, a database migration is involved, or deployment configuration / retention semantics would change.
 
