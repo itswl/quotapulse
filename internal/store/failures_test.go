@@ -31,7 +31,7 @@ func TestAClosedDatabaseFailsEveryCallInsteadOfLookingEmpty(t *testing.T) {
 	c := core.Channel{Config: map[string]string{}}
 	var m core.Meter
 	var r core.Reminder
-	var tok core.Token
+	var agent core.Agent
 	var d core.Delivery
 	var secrets map[string]string
 	def := provider.Definition{ID: "relay"}
@@ -83,12 +83,24 @@ func TestAClosedDatabaseFailsEveryCallInsteadOfLookingEmpty(t *testing.T) {
 		{"DropPendingFor", func() error { _, err := s.DropPendingFor(ctx, "inc_x", ""); return err }},
 		{"ChannelsHealth", func() error { _, err := s.ChannelsHealth(ctx); return err }},
 		{"Enqueue", func() error { return s.Enqueue(ctx, &d) }},
-		{"Tokens", func() error { _, err := s.Tokens(ctx); return err }},
-		{"CreateToken", func() error { _, err := s.CreateToken(ctx, &tok, t0); return err }},
-		{"ImportToken", func() error { return s.ImportToken(ctx, &tok, "qp_x", t0) }},
-		{"RestoreToken", func() error { return s.RestoreToken(ctx, &tok, "hash", "qp_x…", t0) }},
-		{"TokenHashes", func() error { _, err := s.TokenHashes(ctx); return err }},
-		{"DeleteToken", func() error { return s.DeleteToken(ctx, "tok_x") }},
+		{"Agents", func() error { _, err := s.Agents(ctx); return err }},
+		{"Agent", func() error { _, err := s.Agent(ctx, "agt_x"); return err }},
+		{"CreateAgent", func() error { _, err := s.CreateAgent(ctx, &agent, t0); return err }},
+		{"ImportAgent", func() error { return s.ImportAgent(ctx, &agent, "qp_x", t0) }},
+		{"RestoreAgent", func() error { return s.RestoreAgent(ctx, &agent, "hash", "qp_x…", t0) }},
+		{"UpdateAgent", func() error { return s.UpdateAgent(ctx, agent, t0) }},
+		{"RotateKey", func() error { _, _, err := s.RotateKey(ctx, "agt_x", t0); return err }},
+		{"SetCursor", func() error { return s.SetCursor(ctx, "agt_x", 1) }},
+		{"AgentHashes", func() error { _, err := s.AgentHashes(ctx); return err }},
+		{"DeleteAgent", func() error { return s.DeleteAgent(ctx, "agt_x") }},
+		{"AddEvent", func() error { return s.AddEvent(ctx, &core.Event{Type: "x"}, t0) }},
+		{"Events", func() error { _, err := s.Events(ctx, EventFilter{}); return err }},
+		{"LastEventID", func() error { _, err := s.LastEventID(ctx); return err }},
+		{"SaveProposal", func() error { return s.SaveProposal(ctx, &core.Proposal{}) }},
+		{"Proposal", func() error { _, err := s.Proposal(ctx, "prp_x"); return err }},
+		{"Proposals", func() error { _, err := s.Proposals(ctx, ProposalFilter{}); return err }},
+		{"DropHeldFor", func() error { _, err := s.DropHeldFor(ctx, "inc_x", "agt_x", "x"); return err }},
+		{"OpenIncidentsAssignedTo", func() error { _, err := s.OpenIncidentsAssignedTo(ctx, core.Owner("")); return err }},
 		{"CustomProviders", func() error { _, err := s.CustomProviders(ctx); return err }},
 		{"CustomProvider", func() error { _, err := s.CustomProvider(ctx, "relay"); return err }},
 		{"SaveProvider", func() error { return s.SaveProvider(ctx, def, t0) }},
@@ -191,15 +203,15 @@ func TestARowThatCannotBeReadFailsTheListRatherThanTruncatingIt(t *testing.T) {
 		t.Error("Incident on a damaged row returned no error")
 	}
 
-	tok := core.Token{Name: "hermes", Scopes: []string{core.ScopeRead}}
-	plaintext, err := s.CreateToken(ctx, &tok, t0)
+	agent := core.Agent{Name: "hermes", Scopes: []string{core.ScopeRead}, Enabled: true}
+	plaintext, err := s.CreateAgent(ctx, &agent, t0)
 	must(t, err)
-	damage(t, s, "UPDATE tokens SET created_at = 'abc'")
-	if _, err := s.Tokens(ctx); err == nil {
-		t.Error("Tokens ended at a row that does not scan")
+	damage(t, s, "UPDATE agents SET created_at = 'abc'")
+	if _, err := s.Agents(ctx); err == nil {
+		t.Error("Agents ended at a row that does not scan")
 	}
 	if _, ok := s.Authenticate(ctx, plaintext, t0); ok {
-		t.Error("a token on a damaged row authenticated")
+		t.Error("an agent on a damaged row authenticated")
 	}
 
 	d := core.Delivery{Event: core.EventOpened, ChannelID: chn.ID, Message: []byte(`{}`), Status: core.DeliverySent, NotBefore: t0, CreatedAt: t0}

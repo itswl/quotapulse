@@ -29,7 +29,7 @@ import (
 // Format and Version identify the document.
 const (
 	Format  = "quotapulse-bundle"
-	Version = 1
+	Version = 2
 )
 
 // Bundle is the document.
@@ -54,8 +54,14 @@ type Bundle struct {
 	Accounts  []Account             `json:"accounts,omitempty"`
 	Meters    []Meter               `json:"meters,omitempty"`
 	Reminders []Reminder            `json:"reminders,omitempty"`
-	Tokens    []Token               `json:"tokens,omitempty"`
-	Incidents []Incident            `json:"incidents,omitempty"`
+	Agents    []Agent               `json:"agents,omitempty"`
+	// Responder names the agent that answers first, by name: an ID means
+	// nothing in another install.
+	Responder string `json:"responder,omitempty"`
+	// Tokens are the API tokens of a version 1 bundle. Each becomes an
+	// agent, keeping its key.
+	Tokens    []Token    `json:"tokens,omitempty"`
+	Incidents []Incident `json:"incidents,omitempty"`
 }
 
 // Channel is a notification channel. Config is present only in a bundle
@@ -67,6 +73,8 @@ type Channel struct {
 	Topics      []string          `json:"topics,omitempty"`
 	MinSeverity core.Severity     `json:"min_severity,omitempty"`
 	Enabled     bool              `json:"enabled"`
+	// Agent names the agent the channel wakes; empty for people's.
+	Agent string `json:"agent,omitempty"`
 }
 
 // Account is a credential at a provider. Credential is present only in a
@@ -113,8 +121,25 @@ type Reminder struct {
 	Enabled      bool        `json:"enabled"`
 }
 
-// Token is an API token. A backup carries Hash; something migrating keys
-// that are already in use carries the key itself in Token.
+// Agent is an agent or an integration. A backup carries its key's Hash;
+// something migrating keys that are already in use carries the key itself.
+type Agent struct {
+	Name        string   `json:"name"`
+	Kind        string   `json:"kind,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Scopes      []string `json:"scopes"`
+	Propose     []string `json:"propose,omitempty"`
+	// Disabled is kept, so that an agent switched off stays off.
+	Disabled  bool       `json:"disabled,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Hash      string     `json:"hash,omitempty"`
+	Prefix    string     `json:"prefix,omitempty"`
+	Key       string     `json:"key,omitempty"`
+}
+
+// Token is an API token of a version 1 bundle. A backup carries Hash;
+// something migrating keys that are already in use carries the key itself
+// in Token.
 type Token struct {
 	Name      string     `json:"name"`
 	Scopes    []string   `json:"scopes"`
@@ -158,9 +183,21 @@ func Export(ctx context.Context, e *engine.Engine, opts ExportOptions) (Bundle, 
 	if err != nil {
 		return out, err
 	}
-	out.Settings = SettingsOf(settings)
+	// The responder travels by name, in Responder: an agent's ID means
+	// nothing in another install.
+	portable := settings
+	portable.Responder.Agent = ""
+	out.Settings = SettingsOf(portable)
 	if out.Providers, err = st.CustomProviders(ctx); err != nil {
 		return out, err
+	}
+	agents, err := st.Agents(ctx)
+	if err != nil {
+		return out, err
+	}
+	agentName := map[string]string{}
+	for _, a := range agents {
+		agentName[a.ID] = a.Name
 	}
 
 	channels, err := st.Channels(ctx)
@@ -178,7 +215,8 @@ func Export(ctx context.Context, e *engine.Engine, opts ExportOptions) (Bundle, 
 		if c.Type == notify.TypeWebPush && !opts.Secrets {
 			continue
 		}
-		item := Channel{Name: c.Name, Type: c.Type, Topics: c.Topics, MinSeverity: c.MinSeverity, Enabled: c.Enabled}
+		item := Channel{Name: c.Name, Type: c.Type, Topics: c.Topics, MinSeverity: c.MinSeverity, Enabled: c.Enabled,
+			Agent: agentName[c.AgentID]}
 		// A config that cannot be read is left out rather than exported
 		// empty: an empty one would look like a channel that needs nothing.
 		if opts.Secrets && !c.Unreadable {
@@ -241,21 +279,21 @@ func Export(ctx context.Context, e *engine.Engine, opts ExportOptions) (Bundle, 
 		})
 	}
 
-	tokens, err := st.Tokens(ctx)
-	if err != nil {
-		return out, err
-	}
-	// A token's hash lets a restore keep it working, and is useless to
-	// anyone without the token itself — but it still only goes out when
-	// secrets were asked for.
+	// A key's hash lets a restore keep it working, and is useless to anyone
+	// without the key itself — but it still only goes out when secrets were
+	// asked for.
 	if opts.Secrets {
-		hashes, err := st.TokenHashes(ctx)
+		hashes, err := st.AgentHashes(ctx)
 		if err != nil {
 			return out, err
 		}
-		for _, t := range tokens {
-			out.Tokens = append(out.Tokens, Token{Name: t.Name, Scopes: t.Scopes, ExpiresAt: t.ExpiresAt, Hash: hashes[t.ID], Prefix: t.Prefix})
+		for _, a := range agents {
+			out.Agents = append(out.Agents, Agent{
+				Name: a.Name, Kind: a.Kind, Description: a.Description, Scopes: a.Scopes, Propose: a.Propose,
+				Disabled: !a.Enabled, ExpiresAt: a.ExpiresAt, Hash: hashes[a.ID], Prefix: a.Prefix,
+			})
 		}
+		out.Responder = agentName[settings.Responder.Agent]
 	}
 
 	if opts.History {
@@ -349,7 +387,7 @@ func (r *Report) note(format string, args ...any) {
 // Summary is the report in one line.
 func (r Report) Summary() string {
 	var parts []string
-	for _, kind := range []string{"providers", "channels", "accounts", "meters", "readings", "reminders", "tokens", "incidents"} {
+	for _, kind := range []string{"providers", "channels", "accounts", "meters", "readings", "reminders", "agents", "incidents"} {
 		if n := r.Created[kind]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, kind))
 		}
@@ -612,25 +650,36 @@ func Import(ctx context.Context, e *engine.Engine, b Bundle, opts ImportOptions)
 		report.created("reminders")
 	}
 
-	for _, t := range b.Tokens {
-		token := core.Token{Name: t.Name, Scopes: t.Scopes, ExpiresAt: t.ExpiresAt}
+	agentIDs := map[string]string{}
+	for _, a := range b.allAgents() {
+		agent := core.Agent{
+			Name: a.Name, Kind: a.Kind, Description: a.Description, Scopes: a.Scopes, Propose: a.Propose,
+			Enabled: !a.Disabled, ExpiresAt: a.ExpiresAt,
+		}
+		if agent.Kind != core.AgentKindIntegration {
+			agent.Kind = core.AgentKindAgent
+		}
 		var err error
 		switch {
-		case t.Token != "":
-			err = st.ImportToken(ctx, &token, t.Token, now)
-		case t.Hash != "":
-			err = st.RestoreToken(ctx, &token, t.Hash, t.Prefix, now)
+		case a.Key != "":
+			err = st.ImportAgent(ctx, &agent, a.Key, now)
+		case a.Hash != "":
+			err = st.RestoreAgent(ctx, &agent, a.Hash, a.Prefix, now)
 		default:
-			report.skipped("tokens", "token %q: the bundle carries neither the token nor its hash", t.Name)
+			report.skipped("agents", "agent %q: the bundle carries neither its key nor the key's hash", a.Name)
 			continue
 		}
 		if errors.Is(err, store.ErrConflict) {
-			report.skipped("tokens", "token %q: already exists", t.Name)
+			report.skipped("agents", "agent %q: already exists", a.Name)
 			continue
 		} else if err != nil {
 			return report, err
 		}
-		report.created("tokens")
+		agentIDs[strings.ToLower(a.Name)] = agent.ID
+		report.created("agents")
+	}
+	if err := relinkAgents(ctx, st, b, agentIDs); err != nil {
+		return report, err
 	}
 
 	for _, inc := range b.Incidents {
@@ -694,10 +743,64 @@ func (b Bundle) Redacted() bool {
 			return false
 		}
 	}
-	for _, t := range b.Tokens {
-		if t.Token != "" || t.Hash != "" {
+	for _, a := range b.allAgents() {
+		if a.Key != "" || a.Hash != "" {
 			return false
 		}
 	}
 	return b.Push == nil
+}
+
+// allAgents is the bundle's agents, with the tokens of a version 1 bundle
+// as agents of their own: one that may only report readings is an
+// integration, anything else an agent.
+func (b Bundle) allAgents() []Agent {
+	out := append([]Agent(nil), b.Agents...)
+	for _, t := range b.Tokens {
+		kind := core.AgentKindAgent
+		if len(t.Scopes) == 1 && t.Scopes[0] == core.ScopeIngest {
+			kind = core.AgentKindIntegration
+		}
+		out = append(out, Agent{Name: t.Name, Kind: kind, Scopes: t.Scopes, ExpiresAt: t.ExpiresAt, Hash: t.Hash, Prefix: t.Prefix, Key: t.Token})
+	}
+	return out
+}
+
+// relinkAgents points what names an agent — a channel that wakes one, the
+// first responder — at the agent as it was imported.
+func relinkAgents(ctx context.Context, st *store.Store, b Bundle, agentIDs map[string]string) error {
+	if len(agentIDs) == 0 {
+		return nil
+	}
+	wakes := map[string]string{}
+	for _, c := range b.Channels {
+		if c.Agent != "" {
+			wakes[strings.ToLower(c.Name)] = agentIDs[strings.ToLower(c.Agent)]
+		}
+	}
+	if len(wakes) > 0 {
+		channels, err := st.Channels(ctx)
+		if err != nil {
+			return err
+		}
+		for _, c := range channels {
+			if id := wakes[strings.ToLower(c.Name)]; id != "" && c.AgentID == "" {
+				c.AgentID = id
+				if err := st.UpdateChannel(ctx, c, c.UpdatedAt); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if id := agentIDs[strings.ToLower(b.Responder)]; id != "" {
+		settings, err := st.Settings(ctx)
+		if err != nil {
+			return err
+		}
+		if settings.Responder.Agent == "" {
+			settings.Responder.Agent = id
+			return st.SaveSettings(ctx, settings)
+		}
+	}
+	return nil
 }

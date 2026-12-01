@@ -1,4 +1,4 @@
-package mcp
+package ops
 
 import (
 	"context"
@@ -56,7 +56,7 @@ type listDeliveriesOut struct {
 	Deliveries []delivery `json:"deliveries"`
 }
 
-func (t *tools) listDeliveries(ctx context.Context, in listDeliveriesIn) (listDeliveriesOut, error) {
+func (o *Ops) listDeliveries(ctx context.Context, c *Call, in listDeliveriesIn) (listDeliveriesOut, error) {
 	if in.Status != "" && !slices.Contains(deliveryStatuses, in.Status) {
 		return listDeliveriesOut{}, &engine.InvalidError{Reason: "status must be pending, sent, failed or dropped"}
 	}
@@ -74,21 +74,21 @@ func (t *tools) listDeliveries(ctx context.Context, in listDeliveriesIn) (listDe
 		filter.Limit = 500
 	}
 	if ref := strings.TrimSpace(in.Channel); ref != "" {
-		channel, err := t.findChannel(ctx, ref)
+		channel, err := o.findChannel(ctx, c, ref)
 		if err != nil {
 			return listDeliveriesOut{}, err
 		}
 		filter.ChannelID = channel.ID
 	}
-	rows, err := t.e.Deliveries(ctx, filter)
+	rows, err := o.e.Deliveries(ctx, filter)
 	if err != nil {
 		return listDeliveriesOut{}, err
 	}
-	settings, err := t.e.Settings(ctx)
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return listDeliveriesOut{}, err
 	}
-	out := listDeliveriesOut{Context: t.contextOf(settings), Deliveries: []delivery{}}
+	out := listDeliveriesOut{Context: o.contextOf(c, settings), Deliveries: []delivery{}}
 	for _, d := range rows {
 		if (in.Status == "" || d.Status == in.Status) && len(out.Deliveries) < limit {
 			out.Deliveries = append(out.Deliveries, deliveryOf(d))
@@ -106,8 +106,9 @@ type sendDigestOut struct {
 	Queued bool `json:"queued" jsonschema:"true: the digest is on its way now, in the background"`
 }
 
-func (t *tools) sendDigest(ctx context.Context, _ noIn) (sendDigestOut, error) {
-	if err := t.e.SendDigest(ctx); err != nil {
+func (o *Ops) sendDigest(ctx context.Context, c *Call, _ noIn) (sendDigestOut, error) {
+	c.About(core.SubjectSystem, "", "digest")
+	if err := o.e.SendDigest(ctx); err != nil {
 		return sendDigestOut{}, err
 	}
 	return sendDigestOut{Queued: true}, nil
@@ -122,26 +123,28 @@ type deliveryOut struct {
 	Delivery delivery `json:"delivery"`
 }
 
-func (t *tools) retryDelivery(ctx context.Context, in retryDeliveryIn) (deliveryOut, error) {
+func (o *Ops) retryDelivery(ctx context.Context, c *Call, in retryDeliveryIn) (deliveryOut, error) {
 	if in.Delivery <= 0 {
 		return deliveryOut{}, &engine.InvalidError{Reason: "delivery is required: the id of a delivery from list_deliveries"}
 	}
-	d, err := t.e.RetryDelivery(ctx, in.Delivery)
+	d, err := o.e.RetryDelivery(ctx, in.Delivery)
 	if err != nil {
 		return deliveryOut{}, err
 	}
-	settings, err := t.e.Settings(ctx)
+	c.About(core.SubjectChannel, d.ChannelID, d.Channel)
+	c.Note("delivery", d.ID)
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return deliveryOut{}, err
 	}
-	return deliveryOut{Context: t.contextOf(settings), Delivery: deliveryOf(d)}, nil
+	return deliveryOut{Context: o.contextOf(c, settings), Delivery: deliveryOf(d)}, nil
 }
 
 type listChannelTypesOut struct {
 	Types []notify.Type `json:"types" jsonschema:"each kind of channel, with the settings — the fields — it needs"`
 }
 
-func (t *tools) listChannelTypes(_ context.Context, _ noIn) (listChannelTypesOut, error) {
+func (o *Ops) listChannelTypes(_ context.Context, c *Call, _ noIn) (listChannelTypesOut, error) {
 	return listChannelTypesOut{Types: notify.Types()}, nil
 }
 
@@ -150,25 +153,25 @@ type listChannelsOut struct {
 	Channels []engine.ChannelView `json:"channels" jsonschema:"each channel with its settings, secrets masked, and how its recent deliveries went"`
 }
 
-func (t *tools) listChannels(ctx context.Context, _ noIn) (listChannelsOut, error) {
-	channels, err := t.e.Channels(ctx, t.lang)
+func (o *Ops) listChannels(ctx context.Context, c *Call, _ noIn) (listChannelsOut, error) {
+	channels, err := o.e.Channels(ctx, c.Lang)
 	if err != nil {
 		return listChannelsOut{}, err
 	}
-	settings, err := t.e.Settings(ctx)
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return listChannelsOut{}, err
 	}
-	return listChannelsOut{Context: t.contextOf(settings), Channels: channels}, nil
+	return listChannelsOut{Context: o.contextOf(c, settings), Channels: channels}, nil
 }
 
 // findChannel resolves an id, or a name that matches exactly one channel.
-func (t *tools) findChannel(ctx context.Context, ref string) (engine.ChannelView, error) {
+func (o *Ops) lookupChannel(ctx context.Context, c *Call, ref string) (engine.ChannelView, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return engine.ChannelView{}, &engine.InvalidError{Reason: "channel is required: an id or a name from list_channels"}
 	}
-	channels, err := t.e.Channels(ctx, t.lang)
+	channels, err := o.e.Channels(ctx, c.Lang)
 	if err != nil {
 		return engine.ChannelView{}, err
 	}
@@ -185,9 +188,13 @@ func (t *tools) findChannel(ctx context.Context, ref string) (engine.ChannelView
 	case 1:
 		return matches[0], nil
 	case 0:
-		return engine.ChannelView{}, &engine.InvalidError{Reason: fmt.Sprintf("no channel is called %q; see list_channels", ref)}
+		return engine.ChannelView{}, notFound("channel", ref, "see list_channels")
 	}
-	return engine.ChannelView{}, &engine.InvalidError{Reason: fmt.Sprintf("%d channels are called %q; use the id", len(matches), ref)}
+	err = &Error{Code: CodeAmbiguous, Status: 409, Message: fmt.Sprintf("%d channels match %q", len(matches), ref), Hint: "use the id"}
+	for _, c := range matches {
+		err.(*Error).Matches = append(err.(*Error).Matches, Match{ID: c.ID, Name: c.Name})
+	}
+	return engine.ChannelView{}, err
 }
 
 type channelRefIn struct {
@@ -199,12 +206,12 @@ type channelOut struct {
 	Channel engine.ChannelView `json:"channel"`
 }
 
-func (t *tools) channelResult(ctx context.Context, view engine.ChannelView) (channelOut, error) {
-	settings, err := t.e.Settings(ctx)
+func (o *Ops) channelResult(ctx context.Context, c *Call, view engine.ChannelView) (channelOut, error) {
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return channelOut{}, err
 	}
-	return channelOut{Context: t.contextOf(settings), Channel: view}, nil
+	return channelOut{Context: o.contextOf(c, settings), Channel: view}, nil
 }
 
 type addChannelIn struct {
@@ -214,21 +221,30 @@ type addChannelIn struct {
 	Topics      []string          `json:"topics,omitempty" jsonschema:"what it hears about: meters, dates, system, digest; everything when omitted"`
 	MinSeverity string            `json:"min_severity,omitempty" jsonschema:"the least severe incident it wants: info, warning or critical; info when omitted"`
 	Enabled     *bool             `json:"enabled,omitempty"`
+	Agent       string            `json:"agent,omitempty" jsonschema:"make it an agent's channel — how that agent is woken — by the agent's name or id; people read it when omitted"`
 }
 
-func (t *tools) addChannel(ctx context.Context, in addChannelIn) (channelOut, error) {
+func (o *Ops) addChannel(ctx context.Context, c *Call, in addChannelIn) (channelOut, error) {
 	input := engine.ChannelInput{Name: &in.Name, Type: &in.Type, Config: in.Config, Enabled: in.Enabled}
+	if in.Agent != "" {
+		a, err := o.findAgent(ctx, c, in.Agent)
+		if err != nil {
+			return channelOut{}, err
+		}
+		input.AgentID = &a.ID
+	}
 	if in.Topics != nil {
 		input.Topics = &in.Topics
 	}
 	if in.MinSeverity != "" {
 		input.MinSeverity = &in.MinSeverity
 	}
-	view, err := t.e.CreateChannel(ctx, input, t.lang)
+	view, err := o.e.CreateChannel(ctx, input, c.Lang)
 	if err != nil {
 		return channelOut{}, err
 	}
-	return t.channelResult(ctx, view)
+	c.About(core.SubjectChannel, view.ID, view.Name)
+	return o.channelResult(ctx, c, view)
 }
 
 // updateChannelIn edits a channel. A field left out keeps its value. A
@@ -240,28 +256,39 @@ type updateChannelIn struct {
 	Topics      *[]string         `json:"topics,omitempty" jsonschema:"what it hears about: meters, dates, system, digest"`
 	MinSeverity *string           `json:"min_severity,omitempty" jsonschema:"the least severe incident it wants: info, warning or critical"`
 	Enabled     *bool             `json:"enabled,omitempty"`
+	Agent       *string           `json:"agent,omitempty" jsonschema:"the agent it wakes, by name or id; empty makes it a channel people read"`
 }
 
-func (t *tools) updateChannel(ctx context.Context, in updateChannelIn) (channelOut, error) {
-	view, err := t.findChannel(ctx, in.Channel)
+func (o *Ops) updateChannel(ctx context.Context, c *Call, in updateChannelIn) (channelOut, error) {
+	view, err := o.findChannel(ctx, c, in.Channel)
 	if err != nil {
 		return channelOut{}, err
 	}
-	updated, err := t.e.UpdateChannel(ctx, view.ID, engine.ChannelInput{
-		Name: in.Name, Config: in.Config, Topics: in.Topics, MinSeverity: in.MinSeverity, Enabled: in.Enabled,
-	}, t.lang)
+	input := engine.ChannelInput{Name: in.Name, Config: in.Config, Topics: in.Topics, MinSeverity: in.MinSeverity, Enabled: in.Enabled}
+	if in.Agent != nil {
+		id := ""
+		if strings.TrimSpace(*in.Agent) != "" {
+			a, err := o.findAgent(ctx, c, *in.Agent)
+			if err != nil {
+				return channelOut{}, err
+			}
+			id = a.ID
+		}
+		input.AgentID = &id
+	}
+	updated, err := o.e.UpdateChannel(ctx, view.ID, input, c.Lang)
 	if err != nil {
 		return channelOut{}, err
 	}
-	return t.channelResult(ctx, updated)
+	return o.channelResult(ctx, c, updated)
 }
 
-func (t *tools) deleteChannel(ctx context.Context, in channelRefIn) (deletedOut, error) {
-	view, err := t.findChannel(ctx, in.Channel)
+func (o *Ops) deleteChannel(ctx context.Context, c *Call, in channelRefIn) (deletedOut, error) {
+	view, err := o.findChannel(ctx, c, in.Channel)
 	if err != nil {
 		return deletedOut{}, err
 	}
-	if err := t.e.DeleteChannel(ctx, view.ID); err != nil {
+	if err := o.e.DeleteChannel(ctx, view.ID); err != nil {
 		return deletedOut{}, err
 	}
 	return deletedOut{Deleted: true}, nil
@@ -274,12 +301,12 @@ type testChannelOut struct {
 
 // testChannel sends a test message. A refusal by the platform is the
 // answer, not a failure of the tool.
-func (t *tools) testChannel(ctx context.Context, in channelRefIn) (testChannelOut, error) {
-	view, err := t.findChannel(ctx, in.Channel)
+func (o *Ops) testChannel(ctx context.Context, c *Call, in channelRefIn) (testChannelOut, error) {
+	view, err := o.findChannel(ctx, c, in.Channel)
 	if err != nil {
 		return testChannelOut{}, err
 	}
-	switch err := t.e.TestChannel(ctx, view.ID); {
+	switch err := o.e.TestChannel(ctx, view.ID); {
 	case err == nil:
 		return testChannelOut{OK: true}, nil
 	case engine.IsInvalid(err):
@@ -287,4 +314,14 @@ func (t *tools) testChannel(ctx context.Context, in channelRefIn) (testChannelOu
 	default:
 		return testChannelOut{}, err
 	}
+}
+
+// findChannel resolves an id, or a name that matches exactly one channel, and makes it
+// what the call is about.
+func (o *Ops) findChannel(ctx context.Context, c *Call, ref string) (engine.ChannelView, error) {
+	v, err := o.lookupChannel(ctx, c, ref)
+	if err == nil {
+		c.About(core.SubjectChannel, v.ID, v.Name)
+	}
+	return v, err
 }

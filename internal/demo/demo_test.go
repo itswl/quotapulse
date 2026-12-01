@@ -138,9 +138,9 @@ func TestTheDemoShowsEveryState(t *testing.T) {
 	if len(closed) == 0 {
 		t.Error("the demo has no past incident to show")
 	}
-	tokens, _ := e.Tokens(ctx)
-	if len(tokens) != 2 {
-		t.Errorf("tokens = %d", len(tokens))
+	agents, _ := e.Agents(ctx)
+	if len(agents) < 2 {
+		t.Errorf("agents = %d", len(agents))
 	}
 }
 

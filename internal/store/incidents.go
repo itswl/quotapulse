@@ -12,17 +12,38 @@ import (
 )
 
 const incidentColumns = `id, subject_type, subject_id, kind, dedup, severity, state, reason, title, data,
-	opened_at, updated_at, resolved_at, acked_at, notified_at, notify_count`
+	opened_at, updated_at, resolved_at, acked_at, notified_at, notify_count, assignee, assigned_at, acked_by`
+
+// actorText stores an actor as JSON, and nobody as ”.
+func actorText(a *core.Actor) string {
+	if a == nil || a.IsZero() {
+		return ""
+	}
+	return mustJSON(a.Ref())
+}
+
+// actorOf reads back what actorText stored.
+func actorOf(text string) *core.Actor {
+	if text == "" {
+		return nil
+	}
+	var a core.Actor
+	if err := json.Unmarshal([]byte(text), &a); err != nil || a.IsZero() {
+		return nil
+	}
+	return &a
+}
 
 func scanIncident(row interface{ Scan(...any) error }) (core.Incident, error) {
 	var (
-		i                         core.Incident
-		severity, data            string
-		opened, updated           int64
-		resolved, acked, notified sql.NullInt64
+		i                                   core.Incident
+		severity, data, assignee, ackedBy   string
+		opened, updated                     int64
+		resolved, acked, notified, assigned sql.NullInt64
 	)
 	err := row.Scan(&i.ID, &i.SubjectType, &i.SubjectID, &i.Kind, &i.Dedup, &severity, &i.State, &i.Reason,
-		&i.Title, &data, &opened, &updated, &resolved, &acked, &notified, &i.NotifyCount)
+		&i.Title, &data, &opened, &updated, &resolved, &acked, &notified, &i.NotifyCount,
+		&assignee, &assigned, &ackedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return i, ErrNotFound
 	}
@@ -34,6 +55,7 @@ func scanIncident(row interface{ Scan(...any) error }) (core.Incident, error) {
 	_ = json.Unmarshal([]byte(data), &i.Data)
 	i.OpenedAt, i.UpdatedAt = timeOf(opened), timeOf(updated)
 	i.ResolvedAt, i.AckedAt, i.NotifiedAt = timePtr(resolved), timePtr(acked), timePtr(notified)
+	i.Assignee, i.AssignedAt, i.AckedBy = actorOf(assignee), timePtr(assigned), actorOf(ackedBy)
 	return i, nil
 }
 
@@ -63,6 +85,14 @@ func (s *Store) OpenIncidents(ctx context.Context) ([]core.Incident, error) {
 func (s *Store) OpenIncidentsOf(ctx context.Context, subjectType, subjectID string) ([]core.Incident, error) {
 	return s.queryIncidents(ctx,
 		"WHERE state = 'open' AND subject_type = ? AND subject_id = ? ORDER BY opened_at, id", subjectType, subjectID)
+}
+
+// OpenIncidentsAssignedTo lists what is open and owned by an actor, oldest
+// first: an agent's work, or what was handed to the person.
+func (s *Store) OpenIncidentsAssignedTo(ctx context.Context, actor core.Actor) ([]core.Incident, error) {
+	return s.queryIncidents(ctx, `WHERE state = 'open' AND assignee <> ''
+		AND json_extract(assignee, '$.kind') = ? AND json_extract(assignee, '$.id') = ? ORDER BY opened_at, id`,
+		actor.Kind, actor.ID)
 }
 
 // Incident loads one incident.
@@ -120,15 +150,16 @@ func (s *Store) SaveIncident(ctx context.Context, i core.Incident) error {
 	}
 	_, err := s.q(ctx).ExecContext(ctx, `INSERT INTO incidents
 		(id, subject_type, subject_id, kind, dedup, severity, state, reason, title, data,
-		 opened_at, updated_at, resolved_at, acked_at, notified_at, notify_count)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 opened_at, updated_at, resolved_at, acked_at, notified_at, notify_count, assignee, assigned_at, acked_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			severity = excluded.severity, state = excluded.state, reason = excluded.reason,
 			title = excluded.title, data = excluded.data, updated_at = excluded.updated_at,
 			resolved_at = excluded.resolved_at, acked_at = excluded.acked_at,
-			notified_at = excluded.notified_at, notify_count = excluded.notify_count`,
+			notified_at = excluded.notified_at, notify_count = excluded.notify_count,
+			assignee = excluded.assignee, assigned_at = excluded.assigned_at, acked_by = excluded.acked_by`,
 		i.ID, i.SubjectType, i.SubjectID, i.Kind, i.Dedup, string(i.Severity), i.State, i.Reason, i.Title,
 		mustJSON(i.Data), unix(i.OpenedAt), unix(i.UpdatedAt), unixPtr(i.ResolvedAt), unixPtr(i.AckedAt),
-		unixPtr(i.NotifiedAt), i.NotifyCount)
+		unixPtr(i.NotifiedAt), i.NotifyCount, actorText(i.Assignee), unixPtr(i.AssignedAt), actorText(i.AckedBy))
 	return conflict(err)
 }

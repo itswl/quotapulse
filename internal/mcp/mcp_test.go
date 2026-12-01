@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/itswl/quotapulse/internal/core"
 	"github.com/itswl/quotapulse/internal/engine"
 	"github.com/itswl/quotapulse/internal/mcp"
+	"github.com/itswl/quotapulse/internal/ops"
 	"github.com/itswl/quotapulse/internal/recur"
 	"github.com/itswl/quotapulse/internal/secret"
 	"github.com/itswl/quotapulse/internal/store"
@@ -40,8 +42,10 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 type world struct {
 	t      *testing.T
 	engine *engine.Engine
+	ops    *ops.Ops
 	url    string
 	now    time.Time
+	agents int
 }
 
 func newWorld(t *testing.T) *world {
@@ -61,8 +65,9 @@ func newWorld(t *testing.T) *world {
 	if _, err := w.engine.UpdateSettings(ctx, settings); err != nil {
 		t.Fatal(err)
 	}
+	w.ops = ops.New(w.engine, quiet)
 	server := httptest.NewServer((&api.Server{
-		Engine: w.engine, Keys: keys, Password: "pw", Version: "test", Log: quiet, MCP: mcp.Handler(w.engine, quiet),
+		Engine: w.engine, Keys: keys, Password: "pw", Version: "test", Log: quiet, Ops: w.ops, MCP: mcp.Handler(w.ops, quiet),
 	}).Handler())
 	t.Cleanup(server.Close)
 	w.url = server.URL + "/mcp"
@@ -72,11 +77,18 @@ func newWorld(t *testing.T) *world {
 // connect opens an MCP session with a token carrying the given scopes.
 func (w *world) connect(scopes ...string) *sdk.ClientSession {
 	w.t.Helper()
-	token, err := w.engine.CreateToken(ctx, engine.TokenInput{Name: "agent-" + strings.Join(scopes, "-"), Scopes: scopes})
+	w.agents++
+	return w.connectWith(w.key(fmt.Sprintf("agent-%d-%s", w.agents, strings.Join(scopes, "-")), scopes, nil))
+}
+
+// key makes an agent with grants and returns its key.
+func (w *world) key(name string, scopes, propose []string) string {
+	w.t.Helper()
+	agent, err := w.engine.CreateAgent(ctx, engine.AgentInput{Name: &name, Scopes: &scopes, Propose: &propose})
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	return w.connectWith(token.Secret)
+	return agent.Key
 }
 
 func (w *world) connectWith(token string) *sdk.ClientSession {
@@ -160,15 +172,17 @@ func ptr[T any](v T) *T { return &v }
 func TestToolsFollowTheTokensScopes(t *testing.T) {
 	w := newWorld(t)
 	acting := w.connect(core.ScopeAct)
-	read := []string{"attention", "get_meter", "get_settings", "get_spend", "list_accounts", "list_activity", "list_channel_types",
-		"list_dates", "list_deliveries", "list_meters", "list_providers", "preview_date"}
-	act := []string{"acknowledge", "add_date", "complete_date", "delete_date", "mute_meter", "reopen_date", "sample_now",
-		"snooze_date", "unacknowledge", "unmute_meter", "unsnooze_date", "update_date"}
+	read := []string{"attention", "changes", "get_incident", "get_meter", "get_proposal", "get_settings", "get_spend", "inbox",
+		"list_accounts", "list_activity", "list_agents", "list_channel_types", "list_dates", "list_deliveries", "list_incidents",
+		"list_meters", "list_proposals", "list_providers", "preview_date", "propose", "whoami", "withdraw_proposal"}
+	act := []string{"acknowledge", "add_date", "assign_incident", "complete_date", "delete_date", "hand_over", "mute_meter",
+		"note_incident", "reopen_date", "sample_now", "snooze_date", "take_incident", "unacknowledge", "unmute_meter",
+		"unsnooze_date", "update_date"}
 	ingest := []string{"record_reading", "record_readings"}
-	admin := []string{"add_account", "add_channel", "backup_now", "create_token", "delete_account", "delete_channel",
-		"delete_meter", "delete_provider", "export_bundle", "get_system", "import_bundle", "list_channels", "list_tokens",
-		"retry_delivery", "revoke_token", "save_provider", "send_digest", "test_account", "test_channel", "update_account",
-		"update_channel", "update_meter", "update_settings"}
+	admin := []string{"add_account", "add_agent", "add_channel", "backup_now", "delete_account", "delete_channel",
+		"delete_meter", "delete_provider", "export_bundle", "get_system", "import_bundle", "list_channels",
+		"remove_agent", "retry_delivery", "rotate_agent_key", "save_provider", "send_digest", "test_account", "test_channel",
+		"update_account", "update_agent", "update_channel", "update_meter", "update_settings"}
 
 	if got := toolNames(t, w.connect(core.ScopeRead)); strings.Join(got, ",") != strings.Join(read, ",") {
 		t.Errorf("read token sees %v", got)
@@ -179,7 +193,8 @@ func TestToolsFollowTheTokensScopes(t *testing.T) {
 	if got := toolNames(t, w.connect(core.ScopeIngest)); strings.Join(got, ",") != strings.Join(ingest, ",") {
 		t.Errorf("ingest token sees %v", got)
 	}
-	// An admin token is offered everything: what the dashboard can do.
+	// An admin agent is offered everything the dashboard can do, except
+	// deciding on proposals: that is the person's.
 	all := append(append(append(append([]string{}, read...), act...), ingest...), admin...)
 	sort.Strings(all)
 	if got := toolNames(t, w.connect(core.ScopeAdmin)); strings.Join(got, ",") != strings.Join(all, ",") {
@@ -190,8 +205,11 @@ func TestToolsFollowTheTokensScopes(t *testing.T) {
 	if !refused(t, w.connect(core.ScopeRead, core.ScopeIngest), "add_date", map[string]any{"title": "x", "freq": "once", "date": "2030-01-01"}) {
 		t.Fatal("a read token added a date")
 	}
-	if !refused(t, acting, "list_tokens", map[string]any{}) {
-		t.Fatal("an act token listed the tokens")
+	if !refused(t, acting, "list_channels", map[string]any{}) {
+		t.Fatal("an act agent listed the channels")
+	}
+	if !refused(t, w.connect(core.ScopeAdmin), "approve_proposal", map[string]any{"proposal": "prp_x"}) {
+		t.Fatal("an agent approved a proposal")
 	}
 	if all, _ := w.engine.Reminders(ctx, "en"); len(all) != 0 {
 		t.Fatal("a reminder was created without the scope")
@@ -212,7 +230,7 @@ func TestToolsSayWhatTheyAre(t *testing.T) {
 			t.Errorf("%s says neither read-only nor whether it is destructive", tool.Name)
 		}
 		switch tool.Name {
-		case "delete_date", "delete_meter", "delete_account", "delete_channel", "delete_provider", "revoke_token":
+		case "delete_date", "delete_meter", "delete_account", "delete_channel", "delete_provider", "remove_agent":
 			if a.DestructiveHint == nil || !*a.DestructiveHint {
 				t.Errorf("%s removes something for good and must say so", tool.Name)
 			}
@@ -314,7 +332,7 @@ func TestAnAgentChecksHeadroomBeforeAJob(t *testing.T) {
 		t.Errorf("by id = %+v", byID)
 	}
 	_, result := call[struct{}](t, session, "get_meter", map[string]any{"meter": "nothing like this"})
-	if !result.IsError || !strings.Contains(errorText(result), `no meter is called "nothing like this"`) {
+	if !result.IsError || !strings.Contains(errorText(result), `there is no meter "nothing like this"`) {
 		t.Errorf("unknown meter: %s", errorText(result))
 	}
 }
@@ -416,12 +434,12 @@ func TestAnAgentActs(t *testing.T) {
 			ID, State, Headline string
 			Acknowledged        bool
 		}
-	}](t, session, "list_activity", map[string]any{"state": "open"})
+	}](t, session, "list_incidents", map[string]any{"state": "open"})
 	if len(activity.Incidents) != 1 || activity.Incidents[0].Acknowledged {
 		t.Fatalf("activity = %+v", activity)
 	}
-	acked, result := call[struct{ Acknowledged bool }](t, session, "acknowledge", map[string]any{"incident_id": activity.Incidents[0].ID})
-	if result.IsError || !acked.Acknowledged {
+	acked, result := call[struct{ Incident struct{ Acknowledged bool } }](t, session, "acknowledge", map[string]any{"incident": activity.Incidents[0].ID})
+	if result.IsError || !acked.Incident.Acknowledged {
 		t.Fatalf("acknowledge: %s", errorText(result))
 	}
 	activity, _ = call[struct {
@@ -429,11 +447,11 @@ func TestAnAgentActs(t *testing.T) {
 			ID, State, Headline string
 			Acknowledged        bool
 		}
-	}](t, session, "list_activity", nil)
+	}](t, session, "list_incidents", nil)
 	if !activity.Incidents[0].Acknowledged {
 		t.Error("the acknowledgement does not show")
 	}
-	if _, result := call[struct{}](t, session, "acknowledge", map[string]any{"incident_id": "inc_missing"}); !result.IsError {
+	if _, result := call[struct{}](t, session, "acknowledge", map[string]any{"incident": "inc_missing"}); !result.IsError {
 		t.Error("acknowledging nothing succeeded")
 	}
 

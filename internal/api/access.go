@@ -176,7 +176,7 @@ func (s *Server) startSettings(ctx context.Context, timezone, language string) e
 // for the current one, signs every other session out, and keeps the one that
 // asked signed in.
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
-	if p, _ := r.Context().Value(principalKey{}).(principal); !p.Session {
+	if !principalOf(r).IsPerson() {
 		fail(w, http.StatusForbidden, "forbidden", "the password is changed from the dashboard, not with a token")
 		return
 	}

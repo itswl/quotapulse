@@ -183,7 +183,8 @@ func (r *Runner) startSampling(ctx context.Context) {
 	}()
 }
 
-// clock looks at the calendar: date reminders, silent meters, the digest.
+// clock looks at the calendar: date reminders, silent meters, proposals
+// nobody decided in time, the digest.
 func (r *Runner) clock(ctx context.Context) {
 	ticker := time.NewTicker(clockEvery)
 	defer ticker.Stop()
@@ -193,6 +194,9 @@ func (r *Runner) clock(ctx context.Context) {
 				return err
 			}
 			if err := r.engine.EvaluateStale(ctx); err != nil {
+				return err
+			}
+			if err := r.engine.ExpireProposals(ctx); err != nil {
 				return err
 			}
 			_, err := r.engine.MaybeDigest(ctx)

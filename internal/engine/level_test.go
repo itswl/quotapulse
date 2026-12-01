@@ -514,7 +514,7 @@ func TestRenotifyUntilAcknowledged(t *testing.T) {
 	}
 
 	// Acknowledged: it stays open, and stays quiet.
-	_, err := w.e.Ack(ctx, w.open()[0].ID, true)
+	_, err := w.e.Ack(ctx, w.open()[0].ID, true, core.Owner(core.ViaDashboard))
 	w.must(err)
 	w.advance(48 * time.Hour)
 	w.push("wallet", 0)

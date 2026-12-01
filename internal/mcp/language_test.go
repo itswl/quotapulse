@@ -27,11 +27,8 @@ func TestAToolAnswersInTheLanguageTheClientAskedFor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := w.engine.CreateToken(ctx, engine.TokenInput{Name: "reader", Scopes: []string{core.ScopeRead}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	english, chinese := w.connectTo(w.url, token.Secret), w.connectTo(w.url+"?lang=zh", token.Secret)
+	token := w.key("reader", []string{core.ScopeRead}, nil)
+	english, chinese := w.connectTo(w.url, token), w.connectTo(w.url+"?lang=zh", token)
 
 	type attention struct {
 		Summary string

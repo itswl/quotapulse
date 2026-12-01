@@ -97,8 +97,8 @@ func run() error {
 	for _, m := range out.Meters {
 		readings += len(m.Readings)
 	}
-	fmt.Fprintf(os.Stderr, "Converted: %d account(s), %d meter(s) with %d reading(s), %d date(s), %d channel(s), %d token(s), %d custom provider(s), %d past incident(s).\n",
-		len(out.Accounts), len(out.Meters), readings, len(out.Reminders), len(out.Channels), len(out.Tokens), len(out.Providers), len(out.Incidents))
+	fmt.Fprintf(os.Stderr, "Converted: %d account(s), %d meter(s) with %d reading(s), %d date(s), %d channel(s), %d agent(s), %d custom provider(s), %d past incident(s).\n",
+		len(out.Accounts), len(out.Meters), readings, len(out.Reminders), len(out.Channels), len(out.Agents), len(out.Providers), len(out.Incidents))
 	for _, note := range out.Notes {
 		fmt.Fprintln(os.Stderr, "  •", note)
 	}

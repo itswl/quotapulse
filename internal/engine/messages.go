@@ -14,6 +14,55 @@ import (
 // from the incident's own data, so a message can be rebuilt at any time and
 // reads the same in a test as in production.
 func (e *Engine) compose(inc core.Incident, event string, s core.Settings) notify.Message {
+	return e.composeAs(inc, event, s, core.Actor{}, "")
+}
+
+// composeAs is compose for a message somebody sends: an agent handing an
+// incident to the person, someone assigning it to an agent. What they noted
+// comes first; the incident's own story follows.
+func (e *Engine) composeAs(inc core.Incident, event string, s core.Settings, by core.Actor, note string) notify.Message {
+	msg := e.story(inc, event, s)
+	l := i18n.Of(s.Language)
+	note = strings.TrimSpace(note)
+	msg.Subject.Assignee, msg.Subject.Note = inc.Assignee, note
+	quoted := ""
+	if note != "" {
+		quoted = l.Pick("“"+note+"”", "「"+note+"」")
+	}
+	switch event {
+	case core.EventHandoff:
+		msg.Title = l.Pick(by.Name+" hands this to you: ", by.Name+" 转交给你：") + msg.Title
+		msg.Body = joinText(quoted, msg.Body)
+	case core.EventAssigned:
+		name := ""
+		if inc.Assignee != nil {
+			name = inc.Assignee.Name
+		}
+		msg.Title = l.Pick("Assigned to "+name+": ", "已交给 "+name+"：") + msg.Title
+		msg.Body = joinText(quoted, msg.Body)
+	default:
+		return msg
+	}
+	// Who is handing something over wants it looked at, not only its subject.
+	msg.Path = incidentPath(inc)
+	if s.PublicURL != "" {
+		msg.Link = strings.TrimRight(s.PublicURL, "/") + msg.Path
+	}
+	return msg
+}
+
+func joinText(parts ...string) string {
+	var kept []string
+	for _, p := range parts {
+		if strings.TrimSpace(p) != "" {
+			kept = append(kept, p)
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
+// story is the message an incident tells by itself.
+func (e *Engine) story(inc core.Incident, event string, s core.Settings) notify.Message {
 	l := i18n.Of(s.Language)
 	now := e.now().In(s.Location())
 	msg := notify.Message{
@@ -63,6 +112,10 @@ func (e *Engine) compose(inc core.Incident, event string, s core.Settings) notif
 		var d DueData
 		fromMap(inc.Data, &d)
 		w.due(&msg, d)
+	case core.IncidentApproval:
+		var d ApprovalData
+		fromMap(inc.Data, &d)
+		w.approval(&msg, d)
 	}
 	if event == core.EventReminder && inc.Kind != core.IncidentDue {
 		msg.Title = l.Pick("Still open: ", "仍未解决：") + msg.Title
@@ -70,9 +123,16 @@ func (e *Engine) compose(inc core.Incident, event string, s core.Settings) notif
 	return msg
 }
 
+// incidentPath is an incident's own page: its timeline, who owns it, and
+// what can be done about it.
+func incidentPath(inc core.Incident) string { return "/incidents/" + inc.ID }
+
 // pathOf is where on the dashboard an incident is best looked at.
 func pathOf(inc core.Incident) string {
 	switch inc.SubjectType {
+	case core.SubjectProposal:
+		// What is asked is decided on the incident's own page.
+		return incidentPath(inc)
 	case core.SubjectMeter:
 		return "/meters/" + inc.SubjectID
 	case core.SubjectAccount:
@@ -311,6 +371,23 @@ func (w writer) due(msg *notify.Message, d DueData) {
 }
 
 // resolved writes the good news, with the numbers as they are now.
+func (w writer) approval(msg *notify.Message, d ApprovalData) {
+	l := w.l
+	what := l.Pick(d.Title, orText(d.TitleZH, d.Title))
+	if d.Subject != "" {
+		what += i18n.Sep + d.Subject
+	}
+	msg.Title = l.Pick(d.Agent+" asks you to approve: ", d.Agent+" 请你批准：") + what
+	msg.Body = orText(d.Reason, l.Pick("No reason was given.", "没有说明理由。"))
+	for i, change := range d.Changes {
+		if i == 4 {
+			msg.Facts = append(msg.Facts, w.fact("And", "另有", l.Pick(fmt.Sprintf("%d more", len(d.Changes)-4), fmt.Sprintf("%d 项", len(d.Changes)-4))))
+			break
+		}
+		msg.Facts = append(msg.Facts, w.fact("Change", "变更", change))
+	}
+}
+
 func (w writer) resolved(msg *notify.Message, inc core.Incident) {
 	l := w.l
 	switch inc.Kind {

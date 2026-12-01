@@ -45,6 +45,9 @@ type Settings struct {
 	UpcomingDays int `json:"upcoming_days"`
 	// PublicURL is where the dashboard is reachable; notifications link to it.
 	PublicURL string `json:"public_url"`
+
+	// Responder is the agent that answers first, if any.
+	Responder Responder `json:"responder"`
 }
 
 // QuietHours is a daily window in local time. It may cross midnight.
@@ -79,8 +82,16 @@ func DefaultSettings() Settings {
 		NotifyResolved: true,
 		RetentionDays:  730,
 		UpcomingDays:   60,
+		Responder:      Responder{HoldMinutes: 15},
 	}
 }
+
+// Limits on the responder's hold: long enough for an agent to look, short
+// enough that a person who has to act still hears in time.
+const (
+	MinHoldMinutes = 1
+	MaxHoldMinutes = 240
+)
 
 // Limits on what Settings will accept.
 const (
@@ -143,6 +154,9 @@ func (s Settings) Validate() error {
 	}
 	if s.PublicURL != "" && !strings.HasPrefix(s.PublicURL, "http://") && !strings.HasPrefix(s.PublicURL, "https://") {
 		add("public_url: must start with http:// or https://")
+	}
+	if s.Responder.HoldMinutes < MinHoldMinutes || s.Responder.HoldMinutes > MaxHoldMinutes {
+		add("responder.hold_minutes: must be between %d and %d", MinHoldMinutes, MaxHoldMinutes)
 	}
 	if len(problems) == 0 {
 		return nil

@@ -145,21 +145,49 @@ func TestTopics(t *testing.T) {
 	}
 }
 
-func TestTokens(t *testing.T) {
+func TestAgentGrants(t *testing.T) {
 	now := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
-	reader := Token{Scopes: []string{ScopeRead}}
+	reader := Agent{Scopes: []string{ScopeRead}}
 	if !reader.Allows(ScopeRead) || reader.Allows(ScopeAct) || reader.Expired(now) {
-		t.Error("a read token reads, and a token without an expiry never expires")
+		t.Error("a reader reads, and a key without an expiry never expires")
 	}
-	admin := Token{Scopes: []string{ScopeAdmin}}
+	admin := Agent{Scopes: []string{ScopeAdmin}}
 	for _, scope := range Scopes {
 		if !admin.Allows(scope) {
 			t.Errorf("admin lacks %s", scope)
 		}
 	}
-	expiring := Token{ExpiresAt: &now}
+	expiring := Agent{ExpiresAt: &now}
 	if !expiring.Expired(now) || expiring.Expired(now.Add(-time.Second)) {
-		t.Error("a token expires at its expiry, not before")
+		t.Error("a key expires at its expiry, not before")
+	}
+
+	// By proposal: a scope it does not hold directly, or anything at all
+	// under admin by proposal — never what it already holds.
+	asker := Agent{Scopes: []string{ScopeRead, ScopeAct}, Propose: []string{ScopeAdmin}}
+	if asker.MayPropose(ScopeAct) || !asker.MayPropose(ScopeAdmin) || !asker.MayPropose(ScopeIngest) {
+		t.Error("admin by proposal covers what is not held directly, and only that")
+	}
+	narrow := Agent{Scopes: []string{ScopeRead}, Propose: []string{ScopeAct}}
+	if !narrow.MayPropose(ScopeAct) || narrow.MayPropose(ScopeAdmin) {
+		t.Error("a scope by proposal covers itself, not admin")
+	}
+	if actor := narrow.Actor(ViaMCP); actor.Kind != ActorAgent || actor.Via != ViaMCP || actor.Ref().Via != "" {
+		t.Errorf("actor = %+v", actor)
+	}
+}
+
+func TestTheResponderAnswersForWhatIsOperational(t *testing.T) {
+	for kind, want := range map[string]bool{
+		IncidentLevel: true, IncidentBudget: true, IncidentStale: true, IncidentFailing: true, IncidentDelivery: true,
+		IncidentDue: false, IncidentApproval: false,
+	} {
+		if RespondsTo(kind) != want {
+			t.Errorf("RespondsTo(%s) = %v", kind, !want)
+		}
+	}
+	if (Responder{HoldMinutes: 15}).Hold() != 15*time.Minute {
+		t.Error("Hold")
 	}
 }
 

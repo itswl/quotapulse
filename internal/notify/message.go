@@ -63,6 +63,11 @@ type Subject struct {
 	Type       string `json:"type,omitempty"`
 	ID         string `json:"id,omitempty"`
 	Name       string `json:"name,omitempty"`
+	// Assignee is who owns the incident: the person, or an agent — which
+	// an agent woken by a webhook checks to see whether this is its work.
+	Assignee *core.Actor `json:"assignee,omitempty"`
+	// Note is what whoever assigned or handed the incident over said.
+	Note string `json:"note,omitempty"`
 }
 
 // Resolved reports whether the message is good news.
