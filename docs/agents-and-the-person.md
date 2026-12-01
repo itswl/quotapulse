@@ -107,7 +107,10 @@ nobody. It carries a timeline: who took it, what they noted, what was sent.
 | `hand_over` | an agent | It goes to the person with a note saying what was found, tried, and is needed — and they are told now, through their channels, note first |
 
 On the dashboard, every problem says who has it and the latest word on it,
-and what an agent handed to the person comes first.
+and what an agent handed to the person comes first. The digest says it in
+a few lines: what the agents ask, first; each problem with the agent that
+has it; and what each agent did over the day or the week — acknowledged,
+handed over, changed, asked for.
 
 A **channel can belong to an agent**: a webhook into the agent's own runtime
 is how it is woken. It hears at once — through quiet hours, through the
