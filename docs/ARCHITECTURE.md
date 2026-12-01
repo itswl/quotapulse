@@ -4,6 +4,15 @@ QuotaPulse does one thing: **it tells you before something you depend on runs ou
 or comes due.** Every design decision below follows from taking that sentence
 literally.
 
+It is worked by a person and by agents, side by side, and is built around the
+agent as the one that uses it most: every capability is an operation an agent
+can call, every change is written down with who made it and why, problems
+have owners and can be handed from one to the other, and an agent can be let
+to answer first — while the person keeps everything they had, sees everything
+an agent does, and decides what an agent may only ask for. [agents.md](agents.md)
+is that model from the user's side; [One interface](#one-interface) and
+[Agents and the person](#agents-and-the-person) below are how it is built.
+
 ## The model
 
 Two kinds of things are watched.
@@ -19,8 +28,10 @@ ever notified about.
 ```
  account ──sample──▶ meter ──┐
  script  ──push────▶ meter ──┼─ evaluate ─▶ conditions ─ reconcile ─▶ incidents ─ announce ─▶ outbox ─▶ channels
- rule    ──calendar▶ date  ──┘                                            ▲
-                                                             the dashboard and MCP read these
+ rule    ──calendar▶ date  ──┘                                     ▲  │ owner, timeline         (people's, agents')
+                                                                   │  ▼
+   person (dashboard) ──┐                                       the log ◀── every change, with who and why
+   agent  (MCP, HTTP) ──┴── operations ── grants · one transaction · log ──▶ the engine
 ```
 
 ### A meter has a kind, and the kind decides how its history is read
@@ -79,6 +90,88 @@ Dates take the same path. A reminder whose day is inside its lead window is a
 condition; the incident it opens carries the notifications — one per lead day, at
 the time of day the user chose — and remembers which have been sent, so a restart
 neither repeats one nor loses it.
+
+## One interface
+
+Everything anyone can ask of QuotaPulse or do to it is an **operation**,
+defined once in `internal/ops`: a name, what it is for — written for an agent
+choosing a tool — its input and answer as JSON Schema, the scope it needs,
+what it does to the world (reads, changes, removes for good), whether calling
+it twice is the same as once, and whether it only touches the database. The
+full list is [operations.md](operations.md), which a test regenerates from the
+code.
+
+Every way in is generated from that catalog and goes through one dispatcher:
+
+- **MCP** (`internal/mcp`) offers each operation the caller may use as a tool,
+  annotated from the catalog; the skill is served beside them.
+- **HTTP**: `POST /api/v1/ops/{name}` takes the same input as the tool, and
+  `GET /api/v1/ops` lists what the caller may call.
+- **The command line**: `quotapulse ops` and `quotapulse call`.
+- **The dashboard's routes** (`internal/api`) are named after the operations
+  they carry out and run under them: they take and give the dashboard's own
+  shapes, but are checked, carried out and logged as the operation is.
+
+So the person and an agent are given the same capabilities by construction.
+What the dispatcher does for every change, whoever calls it:
+
+1. **Grants.** The person may do everything. An agent holds each scope
+   directly, by proposal only, or not at all; a change it may only propose
+   becomes a [proposal](agents.md#asking-first) instead of happening. A few
+   operations belong to one side: deciding on a proposal is the person's.
+2. **One transaction.** A change that only touches the database runs in one
+   SQLite transaction carried by its context (`store.Atomic`), under the
+   engine's lock taken first — one order for everyone, so the background loop
+   and an operation never wait on each other in a circle. It happens entirely
+   or not at all, and what it announces to the dashboard waits for the commit.
+3. **Rehearsal.** The same transaction, rolled back, is a dry run: the change
+   runs for real, the dispatcher reads what it is about before (outside the
+   transaction, which still sees the committed state) and after (inside), and
+   reports the difference field by field, and the log entries it would have
+   written — incidents it would open or resolve included.
+4. **The log.** The change is written down: who, through which door, the
+   reason they gave, what it was about and what it changed.
+5. **Retries.** With an idempotency key, a repeated call gets the first
+   answer.
+
+## Agents and the person
+
+**Actors.** Every change is made by the person, an agent, or QuotaPulse
+itself, and says which (`core.Actor`). An agent (`core.Agent`) has a key of
+its own — only its hash is stored — a kind (an agent, or an integration that
+only reads or reports), a description, and its grants: `scopes` held
+directly, `propose` held by proposal only. A 1.x API token became an agent
+on upgrade, keeping its key.
+
+**The log** (`events`) is one ordered table: QuotaPulse's own entries —
+incidents opening, escalating, resolving — and every change anyone made. Its
+IDs never repeat, so they serve as a cursor: an agent reads the log as a
+feed (`changes`), from a position the server keeps for it, and can wait on it
+— a long poll that wakes when the next entry commits. The person reads it as
+history. Entries are pruned with the rest of the history.
+
+**Ownership.** An incident has an `assignee` — the person, an agent, or
+nobody — and remembers who acknowledged it. Taking, giving, noting and
+acknowledging are log entries tied to the incident, which with its
+deliveries make its timeline. An agent **hands over** an incident to the
+person with a note; the person is told at once by a message of its own, the
+note first.
+
+**Answering first.** With an agent set as the responder, a new operational
+incident is assigned to it as it opens, and the person's deliveries are
+queued with their `not_before` pushed past a hold and marked `held_for` the
+agent. If the agent acknowledges in time, the held deliveries are dropped;
+if it hands over, they are dropped for the hand-over's message; if nothing
+happens, the outbox sends them when their time comes. Critical news and date
+reminders are never held. This is the same mechanism as quiet hours, and
+recoveries still go only to the channels that were told.
+
+**Proposals** are stored with their input sealed — it may carry a
+credential — and the rehearsal made when they were asked. Each opens an
+**approval incident**, announced like any other, which resolves without a
+message when the proposal is decided or expires. Approving carries the
+operation out with the proposal's input, as the agent's change, approved by
+the person.
 
 ## The forecast
 
@@ -151,6 +244,12 @@ dialect and reports honestly whether the platform took it. Several chat platform
 answer HTTP 200 to a message they have thrown away (wrong keyword, bad signature);
 their verdict is in the response body and each driver reads it there.
 
+A channel can belong to an **agent** (`agent_id`): a webhook into the agent's
+own runtime is how it is woken. It hears at once — through quiet hours and
+through the responder's hold — and is told when an incident is assigned to
+its agent. The webhook payload's `subject` carries the incident's `assignee`
+and, for an assignment or a hand-over, the note.
+
 A browser is a channel too. When someone turns on notifications on a device, its
 push subscription becomes a channel of type `webpush`, so a phone gets the same
 controls as a chat group: which topics, how severe, a test button, a delivery
@@ -164,7 +263,10 @@ incident of its own, announced over the *other* channels.
 
 ## Storage
 
-One SQLite file (`modernc.org/sqlite`, pure Go, WAL).
+One SQLite file (`modernc.org/sqlite`, pure Go, WAL). Every query goes through
+its context's transaction when there is one (a test refuses a query that
+reaches past it), which is what lets an operation run as one unit, or be
+rehearsed.
 
 This is a deliberate choice. QuotaPulse is a single-user tool that samples a
 handful of accounts every half hour; a database server would be the largest moving
@@ -223,11 +325,12 @@ migrates a pre-1.0 install produces.
   A new install can be set up by whoever opens it within an hour of the start;
   after that, or once anything is configured, choosing the password takes a
   one-time code from the server's log or from `quotapulse reset-password`.
-- **Scripts and agents** use API tokens, of which only a hash is stored, with
-  scopes: `read`, `act` (acknowledge, complete, manage dates), `ingest` (push
-  readings), `admin`.
-- **MCP** (`/mcp`) accepts tokens only, and offers exactly the tools the token's
-  scopes allow.
+- **Agents and scripts** use an agent's key, of which only a hash is stored.
+  Its grants are scopes — `read`, `act` (problems, dates, muting, a fresh
+  reading), `ingest` (push readings), `admin` — each held directly or by
+  proposal only. A switched-off or expired agent's key is refused.
+- **MCP** (`/mcp`) accepts keys only, and offers exactly the operations the
+  agent's grants allow, directly or by proposal.
 
 Until a password is chosen nobody can sign in, and an install left unclaimed
 does not stay open to anyone who finds it. Something that holds API keys should
@@ -245,10 +348,14 @@ internal/
   notify/            messages and the channel drivers
   secret/            encryption at rest, sessions, tokens
   store/             SQLite: schema, queries, nothing else
-  engine/            sample -> evaluate -> reconcile -> announce; the views; every write
+  engine/            sample -> evaluate -> reconcile -> announce; owners, hand-overs,
+                     the responder's hold, proposals, the log; the views; every write
+  ops/               the operations: the catalog, and the dispatcher every door goes
+                     through — grants, proposals, one transaction, rehearsal, the log
   runtime/           the background loops
-  api/               HTTP: JSON API, event stream, metrics, the dashboard's files
-  mcp/               tools for AI agents
+  api/               HTTP: the operations endpoint, the dashboard's routes, the event
+                     stream, metrics, the dashboard's files
+  mcp/               the operations as MCP tools, and the skill
   bundle/            export and import
   i18n/              the sentences that leave the server, in English and Chinese
   demo/              generated data and a fake internet, for trying it and for screenshots
@@ -257,9 +364,10 @@ tools/legacy-import/ migrates a pre-1.0 database; a module of its own
 ```
 
 Dependencies point one way: `core`, `recur` and `forecast` know nothing of storage
-or HTTP; `engine` is the only package that writes; `api` and `mcp` translate and
-decide nothing. Anything the dashboard can do, a token or an MCP tool does through
-the same engine call, under the same rules.
+or HTTP; `engine` is the only package that writes; `ops` decides who may do
+what, and writes the log; `api` and `mcp` translate and decide nothing. Anything
+the dashboard can do, an agent does through the same operation, under the same
+rules.
 
 ## Working on it
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -629,5 +630,30 @@ func TestANameThatMatchesSeveralThingsListsThem(t *testing.T) {
 	e := b.refused(b.person, "complete_date", map[string]any{"date": "RENT"}, CodeAmbiguous)
 	if len(e.Matches) != 2 || e.Hint != "use the id" {
 		t.Fatalf("ambiguous = %+v", e)
+	}
+}
+
+// docs/operations.md is the catalog written out; it must say what the code
+// does. QUOTAPULSE_UPDATE_DOCS=1 rewrites it.
+func TestTheReferenceIsCurrent(t *testing.T) {
+	b := newBench(t)
+	want := b.o.Reference()
+	path := filepath.Join("..", "..", "docs", "operations.md")
+	if os.Getenv("QUOTAPULSE_UPDATE_DOCS") == "1" {
+		if err := os.WriteFile(path, []byte(want), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%v: run QUOTAPULSE_UPDATE_DOCS=1 go test ./internal/ops -run TestTheReferenceIsCurrent", err)
+	}
+	if string(got) != want {
+		t.Fatal("docs/operations.md is out of date: run QUOTAPULSE_UPDATE_DOCS=1 go test ./internal/ops -run TestTheReferenceIsCurrent")
+	}
+	for _, op := range b.o.All() {
+		if !strings.Contains(want, "### `"+op.Name+"`") {
+			t.Errorf("%s is missing from the reference", op.Name)
+		}
 	}
 }
