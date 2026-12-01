@@ -178,6 +178,16 @@ const lastSeenGranularity = time.Minute
 // Authenticate finds the agent a key belongs to, if the key exists, has not
 // expired and the agent is enabled, and notes that it was seen.
 func (s *Store) Authenticate(ctx context.Context, plaintext string, now time.Time) (core.Agent, bool) {
+	agent, ok := s.Resolve(ctx, plaintext, now)
+	if ok {
+		_ = s.Seen(ctx, agent, now)
+	}
+	return agent, ok
+}
+
+// Resolve finds the agent a key belongs to, if it may be used now, and
+// writes nothing.
+func (s *Store) Resolve(ctx context.Context, plaintext string, now time.Time) (core.Agent, bool) {
 	if plaintext == "" {
 		return core.Agent{}, false
 	}
@@ -186,8 +196,14 @@ func (s *Store) Authenticate(ctx context.Context, plaintext string, now time.Tim
 	if err != nil || agent.Expired(now) || !agent.Enabled {
 		return core.Agent{}, false
 	}
-	if agent.LastSeenAt == nil || now.Sub(*agent.LastSeenAt) >= lastSeenGranularity {
-		_, _ = s.q(ctx).ExecContext(ctx, "UPDATE agents SET last_seen_at = ? WHERE id = ?", unix(now), agent.ID)
-	}
 	return agent, true
+}
+
+// Seen notes that an agent used its key, at most once a minute.
+func (s *Store) Seen(ctx context.Context, agent core.Agent, now time.Time) error {
+	if agent.LastSeenAt != nil && now.Sub(*agent.LastSeenAt) < lastSeenGranularity {
+		return nil
+	}
+	_, err := s.q(ctx).ExecContext(ctx, "UPDATE agents SET last_seen_at = ? WHERE id = ?", unix(now), agent.ID)
+	return err
 }

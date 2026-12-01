@@ -93,7 +93,7 @@ func (o *Ops) proposalView(ctx context.Context, c *Call, p core.Proposal) Propos
 }
 
 // secretWords mark an input field whose value is a secret.
-var secretWords = []string{"credential", "config", "key", "secret", "token", "password", "subscription"}
+var secretWords = []string{"credential", "config", "key", "secret", "token", "password", "subscription", "authorization"}
 
 // masked is an input with its secrets hidden.
 func masked(raw json.RawMessage) map[string]any {
@@ -151,13 +151,22 @@ type ProposedOut struct {
 }
 
 // propose turns a call into a proposal: checked, rehearsed, stored, and put
-// to the person.
-func (o *Ops) propose(ctx context.Context, c *Call, op *Op, input json.RawMessage) (ProposedOut, error) {
+// to the person. Given an idempotency key, a retry is answered with the
+// proposal the first call made, as it stands now, instead of asking twice.
+func (o *Ops) propose(ctx context.Context, c *Call, op *Op, input json.RawMessage, key string) (ProposedOut, error) {
 	if c.Principal.Agent == nil {
 		return ProposedOut{}, invalidf("only an agent proposes; the person just does it")
 	}
 	if c.Principal.Agent.Kind != core.AgentKindAgent {
 		return ProposedOut{}, invalidf("%s is an integration; only an agent can propose", c.Actor.Name)
+	}
+	if op.Keys {
+		return ProposedOut{}, notProposable(op)
+	}
+	// A retry is answered before anything is rehearsed again: what the
+	// proposal would do may have changed since, and it was asked once.
+	if out, ok, err := o.replayProposal(ctx, c, op, key); err != nil || ok {
+		return out, err
 	}
 	// A change that cannot be made is refused now, not after the person
 	// has approved it.
@@ -198,7 +207,14 @@ func (o *Ops) propose(ctx context.Context, c *Call, op *Op, input json.RawMessag
 	for _, ch := range pre.Changes {
 		ask.Changes = append(ask.Changes, fmt.Sprintf("%s: %s → %s", ch.Field, brief(ch.Before), brief(ch.After)))
 	}
+	l := c.l()
+	var out ProposedOut
 	err := o.e.Atomic(ctx, func(ctx context.Context) error {
+		// Again under the lock: two retries at once ask once.
+		if first, ok, err := o.replayProposal(ctx, c, op, key); err != nil || ok {
+			out = first
+			return err
+		}
 		if err := o.e.Propose(ctx, &p, ask); err != nil {
 			return err
 		}
@@ -207,17 +223,53 @@ func (o *Ops) propose(ctx context.Context, c *Call, op *Op, input json.RawMessag
 			SubjectName: rc.subject.Name, Note: c.Reason,
 			Data: map[string]any{"op": op.Name, "title": op.Title, "title_zh": op.TitleZH, "subject": rc.subject.Name, "agent": c.Actor.Name},
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		out = ProposedOut{
+			Proposed: true, Proposal: o.proposalView(ctx, c, p),
+			Next: l.Pick("Nothing has changed yet: the person has been asked. Their decision shows in your inbox and in changes as proposal.approved, proposal.rejected or proposal.failed.",
+				"还没有任何改动：已经请用户决定。结果会出现在你的 inbox 和 changes 里：proposal.approved、proposal.rejected 或 proposal.failed。"),
+		}
+		if key == "" {
+			return nil
+		}
+		raw, err := json.Marshal(out)
+		if err != nil {
+			return err
+		}
+		return o.e.Store().RememberIdempotent(ctx, c.Actor.ID, key, store.Replay{Op: op.Name, Status: 202, Response: raw}, o.e.Now())
 	})
 	if err != nil {
 		return ProposedOut{}, err
 	}
-	l := c.l()
-	return ProposedOut{
-		Proposed: true, Proposal: o.proposalView(ctx, c, p),
-		Next: l.Pick("Nothing has changed yet: the person has been asked. Their decision shows in your inbox and in changes as proposal.approved, proposal.rejected or proposal.failed.",
-			"还没有任何改动：已经请用户决定。结果会出现在你的 inbox 和 changes 里：proposal.approved、proposal.rejected 或 proposal.failed。"),
-	}, nil
+	return out, nil
+}
+
+// replayProposal answers a call with an idempotency key that already made a
+// proposal: with that proposal, as it stands now.
+func (o *Ops) replayProposal(ctx context.Context, c *Call, op *Op, key string) (ProposedOut, bool, error) {
+	if key == "" {
+		return ProposedOut{}, false, nil
+	}
+	replay, ok, err := o.e.Store().Idempotent(ctx, c.Actor.ID, key, o.e.Now())
+	if err != nil || !ok {
+		return ProposedOut{}, false, err
+	}
+	if replay.Op != op.Name {
+		return ProposedOut{}, false, &Error{Code: CodeConflict, Status: 409,
+			Message: fmt.Sprintf("this idempotency key was used for %s, not %s", replay.Op, op.Name)}
+	}
+	var out ProposedOut
+	if json.Unmarshal(replay.Response, &out) != nil || out.Proposal.ID == "" {
+		// Not a proposal's answer: the key was used for the change itself.
+		return ProposedOut{}, false, &Error{Code: CodeConflict, Status: 409,
+			Message: "this idempotency key was used for a change that was made, not proposed"}
+	}
+	if first, err := o.e.Proposal(ctx, out.Proposal.ID); err == nil {
+		out.Proposal = o.proposalView(ctx, c, first)
+	}
+	return out, true, nil
 }
 
 // newOf is a pointer to a new value of an operation's input type, to check
@@ -258,6 +310,9 @@ func (o *Ops) proposeOp(ctx context.Context, c *Call, in proposeIn) (ProposedOut
 	if op.Name == "propose" {
 		return ProposedOut{}, invalidf("propose the operation itself, not propose")
 	}
+	if op.Keys {
+		return ProposedOut{}, notProposable(op)
+	}
 	if c.Principal.GrantFor(op) == Denied {
 		return ProposedOut{}, forbidden(c.Principal, op)
 	}
@@ -271,7 +326,7 @@ func (o *Ops) proposeOp(ctx context.Context, c *Call, in proposeIn) (ProposedOut
 	delete(input, fieldReason)
 	delete(input, fieldDryRun)
 	raw, _ := json.Marshal(input)
-	return o.propose(ctx, c, op, raw)
+	return o.propose(ctx, c, op, raw, "")
 }
 
 type listProposalsIn struct {
@@ -396,67 +451,130 @@ func (o *Ops) approveProposal(ctx context.Context, c *Call, in decideIn) (propos
 	op, ok := o.byName[p.Op]
 	if !ok || p.Input == nil {
 		p.Error = "this build cannot carry it out: the operation is gone, or the input cannot be read"
-		err := o.closeProposal(ctx, c, &p, core.ProposalFailed, core.EventProposalFailed, in.Note)
-		if err != nil {
+		if err := o.closeProposal(ctx, c, &p, core.ProposalFailed, core.EventProposalFailed, in.Note); err != nil {
 			return proposalOut{}, err
 		}
 		return o.proposalResult(ctx, c, p.ID)
 	}
 	// The change is the agent's: it asked for it. The person approved it.
-	agentPrincipal := Principal{Actor: core.Actor{Kind: core.ActorAgent, ID: p.Agent.ID, Name: p.Agent.Name, Via: c.Actor.Via}}
-	if a, err := o.e.Agent(ctx, p.Agent.ID); err == nil {
-		agentPrincipal = AgentPrincipal(a, c.Actor.Via)
-	}
-	ac := &Call{Principal: agentPrincipal, Actor: agentPrincipal.Actor, Lang: c.Lang, Reason: p.Reason, Approved: &p, op: op}
-	var runErr error
-	body := func(ctx context.Context) error {
-		out, err := op.handle(ctx, ac, p.Input)
-		if err != nil {
-			runErr = err
-			return err
+	a, err := o.e.Agent(ctx, p.Agent.ID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			return proposalOut{}, err
 		}
-		if _, err := o.write(ctx, ac); err != nil {
-			return err
-		}
-		p.Result = raw(out)
-		return o.decide(ctx, c, &p, core.ProposalApproved, core.EventProposalApproved, in.Note)
-	}
-	if op.Atomic {
-		err = o.e.Atomic(ctx, body)
-	} else {
-		err = body(ctx)
-	}
-	if runErr != nil {
-		p.Error = AsError(runErr, o.log).Message
+		p.Error = "the agent that asked for it was removed"
 		if err := o.closeProposal(ctx, c, &p, core.ProposalFailed, core.EventProposalFailed, in.Note); err != nil {
 			return proposalOut{}, err
 		}
-	} else if err != nil {
+		return o.proposalResult(ctx, c, p.ID)
+	}
+	agent := AgentPrincipal(a, c.Actor.Via)
+	ac := &Call{Principal: agent, Actor: agent.Actor, Lang: c.Lang, Reason: p.Reason, Approved: &p, op: op}
+
+	var runErr error
+	if op.Atomic {
+		// The change and the decision commit together. The proposal is read
+		// again under the lock: it may have been decided since.
+		err = o.e.Atomic(ctx, func(ctx context.Context) error {
+			if err := o.reload(ctx, &p); err != nil {
+				return err
+			}
+			out, err := op.handle(ctx, ac, p.Input)
+			if err != nil {
+				runErr = err
+				return err
+			}
+			if _, err := o.write(ctx, ac); err != nil {
+				return err
+			}
+			p.Result = raw(out)
+			return o.decide(ctx, c, &p, core.ProposalApproved, core.EventProposalApproved, in.Note)
+		})
+		if runErr != nil {
+			p.Error = AsError(runErr, o.log).Message
+			err = o.closeProposal(ctx, c, &p, core.ProposalFailed, core.EventProposalFailed, in.Note)
+		}
+		if err != nil {
+			return proposalOut{}, err
+		}
+		return o.proposalResult(ctx, c, p.ID)
+	}
+
+	// A change that reaches outside — a message, a backup — cannot be undone
+	// if the decision then fails to save. So the proposal is approved first,
+	// which nobody can then undo either, and failed after if the change does
+	// not work out.
+	err = o.e.Atomic(ctx, func(ctx context.Context) error {
+		if err := o.reload(ctx, &p); err != nil {
+			return err
+		}
+		return o.decide(ctx, c, &p, core.ProposalApproved, core.EventProposalApproved, in.Note)
+	})
+	if err != nil {
+		return proposalOut{}, err
+	}
+	out, runErr := op.handle(ctx, ac, p.Input)
+	if runErr == nil {
+		_, runErr = o.write(ctx, ac)
+	}
+	if runErr != nil {
+		why := AsError(runErr, o.log).Message
+		err = o.e.Atomic(ctx, func(ctx context.Context) error {
+			if err := o.e.FailApproved(ctx, &p, why); err != nil {
+				return err
+			}
+			return o.recordDecision(ctx, c, &p, core.EventProposalFailed, "")
+		})
+	} else {
+		err = o.e.SetProposalResult(ctx, &p, raw(out))
+	}
+	if err != nil {
 		return proposalOut{}, err
 	}
 	return o.proposalResult(ctx, c, p.ID)
 }
 
+// reload reads a proposal again, inside the transaction that decides it, and
+// refuses if it is no longer pending.
+func (o *Ops) reload(ctx context.Context, p *core.Proposal) error {
+	fresh, err := o.e.Proposal(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	*p = fresh
+	if !p.Open() {
+		return decided(*p)
+	}
+	return nil
+}
+
 // closeProposal decides a proposal in a transaction of its own.
 func (o *Ops) closeProposal(ctx context.Context, c *Call, p *core.Proposal, state, event, note string) error {
+	why := p.Error
 	return o.e.Atomic(ctx, func(ctx context.Context) error {
-		fresh, err := o.e.Proposal(ctx, p.ID)
-		if err != nil {
+		if err := o.reload(ctx, p); err != nil {
 			return err
 		}
-		fresh.Error = p.Error
-		*p = fresh
+		p.Error = why
 		return o.decide(ctx, c, p, state, event, note)
 	})
 }
 
-// decide closes a proposal and writes it down.
+// decide closes a proposal and writes it down. Whoever decides second is
+// told how it was decided.
 func (o *Ops) decide(ctx context.Context, c *Call, p *core.Proposal, state, event, note string) error {
 	if err := o.e.Decide(ctx, p, state, c.Actor, note); err != nil {
+		if errors.Is(err, engine.ErrDecided) {
+			return decided(*p)
+		}
 		return err
 	}
+	return o.recordDecision(ctx, c, p, event, note)
+}
+
+func (o *Ops) recordDecision(ctx context.Context, c *Call, p *core.Proposal, event, note string) error {
 	op := o.byName[p.Op]
-	data := map[string]any{"op": p.Op, "subject": p.SubjectName, "agent": p.Agent.Name, "state": state}
+	data := map[string]any{"op": p.Op, "subject": p.SubjectName, "agent": p.Agent.Name, "state": p.State}
 	if op != nil {
 		data["title"], data["title_zh"] = op.Title, op.TitleZH
 	}

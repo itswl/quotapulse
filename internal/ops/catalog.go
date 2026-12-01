@@ -261,7 +261,7 @@ func (o *Ops) define() {
 		Title: "Agents", TitleZH: "智能体",
 		Summary: "Every agent and integration: what each is for, what it may do directly and by proposal, whether it answers first, how much open work it owns and when it was last seen. Never their keys. Use it to find an agent to give an incident to."},
 		o.listAgents)
-	define(o, Op{Name: "add_agent", Group: "agents", Scope: admin, Effect: Changes, Atomic: true,
+	define(o, Op{Name: "add_agent", Keys: true, Group: "agents", Scope: admin, Effect: Changes, Atomic: true,
 		Event: eventAgentAdded, Title: "Add an agent", TitleZH: "添加智能体",
 		Summary: "Add an agent or an integration with a key of its own and its grants: scopes it uses directly, and scopes it may only propose under. The answer carries the key this one time, with an MCP configuration to connect with: hand it on, and never store it anywhere else."},
 		o.addAgent)
@@ -269,7 +269,7 @@ func (o *Ops) define() {
 		Event: eventAgentUpdated, Title: "Change an agent", TitleZH: "修改智能体",
 		Summary: "Change an agent's name, kind, description, grants, key expiry, or whether it is enabled. Scopes and propose, when sent, replace the old lists. A disabled agent keeps its history; its key is refused."},
 		o.updateAgent)
-	define(o, Op{Name: "rotate_agent_key", Group: "agents", Scope: admin, Effect: Changes, Atomic: true,
+	define(o, Op{Name: "rotate_agent_key", Keys: true, Group: "agents", Scope: admin, Effect: Changes, Atomic: true,
 		Event: eventAgentKeyRotated, Title: "Give an agent a new key", TitleZH: "更换智能体密钥",
 		Summary: "Give an agent a new key; the old one stops working at once. The answer carries the new key this one time."},
 		o.rotateAgentKey)
@@ -342,7 +342,7 @@ func (o *Ops) define() {
 		Title: "Export everything as a bundle", TitleZH: "导出配置包",
 		Summary: "Export the configuration — settings, providers, channels, accounts, meters, dates, agents — as a bundle, the same file the dashboard's export gives. With secrets it carries credentials in the clear and agents' key hashes; with history it carries the readings too."},
 		o.exportBundle)
-	define(o, Op{Name: "import_bundle", Group: "system", Scope: admin, Effect: Changes, Atomic: true,
+	define(o, Op{Name: "import_bundle", Keys: true, Group: "system", Scope: admin, Effect: Changes, Atomic: true,
 		Event: eventImported, Title: "Import a bundle", TitleZH: "导入配置包",
 		Summary: "Merge a bundle — an export file's contents — into this instance, all of it or none. Nothing that already exists under the same name is overwritten: it is skipped and reported."},
 		o.importBundle)

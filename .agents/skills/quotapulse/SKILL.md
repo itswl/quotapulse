@@ -201,7 +201,8 @@ Date reminders are the person's own; you do not answer for them.
 50 seconds) sleeps until something happens and answers what did: problems
 opening, escalating and resolving, what others did, decisions on your
 proposals. Without `after` it reads on from where your last call left off, so
-you never see an entry twice. A channel that wakes you — a webhook of yours,
+you never see an entry twice; a call with `types` reads from there without
+moving it. A channel that wakes you — a webhook of yours,
 set up by the person — is told at once when a problem opens or is given to you.
 
 ## Change things
@@ -296,7 +297,10 @@ for, or propose it and let the person decide.
 - **Agents.** `list_agents` (needs only `read`) shows who else is here and what
   each may do — useful before `assign_incident`. With admin: `add_agent`,
   `update_agent`, `rotate_agent_key`, `remove_agent`. A new key is in the
-  answer once: hand it to the user, and store it nowhere.
+  answer once: hand it to the user, and store it nowhere. `add_agent`,
+  `rotate_agent_key` and `import_bundle` are never proposed — a proposal is
+  read by every agent, and they hand out keys — so without `admin` held
+  directly, ask the user to do them in the dashboard.
 - **Settings.** `get_settings` (needs only `read`), and `update_settings`, which
   takes only what should change — including `responder` and `hold_minutes`.
   `fx`, `quiet` and `digest` are replaced as a whole when sent.
