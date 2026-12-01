@@ -314,9 +314,25 @@ func diff(before, after map[string]any) []Change {
 			out = append(out, Change{Field: k, Before: a[k], After: b[k]})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Field < out[j].Field })
+	// What was changed first, then what followed from it by itself.
+	sort.Slice(out, func(i, j int) bool {
+		if a, b := derived[leaf(out[i].Field)], derived[leaf(out[j].Field)]; a != b {
+			return b
+		}
+		return out[i].Field < out[j].Field
+	})
 	return out
 }
+
+// derived are fields worked out from others: a change shows them after
+// what it changed.
+var derived = map[string]bool{
+	"status": true, "headroom": true, "summary": true, "state": true, "next": true, "days": true, "following": true,
+	"lunar": true, "ordinal": true, "monthly_amount": true, "effective_runway_days": true, "effective_anomaly": true,
+	"account_status": true, "rule": true, "acknowledged": true,
+}
+
+func leaf(field string) string { return field[strings.LastIndex(field, ".")+1:] }
 
 func flatten(prefix string, m map[string]any, out map[string]any) {
 	for k, v := range m {
@@ -413,7 +429,7 @@ func would(c *Call, r Rehearsal) string {
 	case len(r.Changes) == 0:
 		s = l.Pick("Would change nothing on "+what, "「"+what+"」不会有任何变化")
 	default:
-		s = l.Pick(fmt.Sprintf("Would change %d field(s) of %s", len(r.Changes), what),
+		s = l.Pick(fmt.Sprintf("Would change %s of %s", count(len(r.Changes), "field", "fields"), what),
 			fmt.Sprintf("将修改「%s」的 %d 处", what, len(r.Changes)))
 	}
 	opened, resolved := 0, 0
@@ -426,12 +442,20 @@ func would(c *Call, r Rehearsal) string {
 		}
 	}
 	if opened > 0 {
-		s += l.Pick(fmt.Sprintf(", and open %d incident(s)", opened), fmt.Sprintf("，并新开 %d 个事件", opened))
+		s += l.Pick(", and open "+count(opened, "incident", "incidents"), fmt.Sprintf("，并新开 %d 个事件", opened))
 	}
 	if resolved > 0 {
-		s += l.Pick(fmt.Sprintf(", and resolve %d incident(s)", resolved), fmt.Sprintf("，并解决 %d 个事件", resolved))
+		s += l.Pick(", and resolve "+count(resolved, "incident", "incidents"), fmt.Sprintf("，并解决 %d 个事件", resolved))
 	}
 	return s + l.Pick(".", "。")
+}
+
+// count says a number of things in English: "1 field", "2 fields".
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }
 
 // ---------- refusals ----------

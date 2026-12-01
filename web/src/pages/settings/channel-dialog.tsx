@@ -11,11 +11,13 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { ApiError } from '../../api/client';
 import { createChannel, testChannel, updateChannel } from '../../api/endpoints';
 import type { ChannelInput, ChannelType, ChannelView, Field as TypeField, Severity, Topic } from '../../api/types';
-import { Banner, Button, Dialog, ErrorState, Field, Input, Segmented, Skeleton, toast } from '../../components';
+import { Banner, Button, Dialog, ErrorState, Field, Input, Segmented, Select, Skeleton, toast } from '../../components';
 import { errorText } from '../../errors';
 import { useAction } from '../../hooks';
 import { lang, pick, t, translate, type TKey } from '../../i18n';
 import { CheckBox, Group } from './parts';
+import { agents } from '../../state/agents';
+import { useResource } from '../../state/resource';
 import { channels, channelTypes } from './state';
 
 export const TOPICS: readonly Topic[] = ['meters', 'dates', 'system', 'digest'];
@@ -156,7 +158,11 @@ function ChannelForm({ type, channel, onBack, onBusy, onCancel, onSaved }: FormP
   const [values, setValues] = useState(initial);
   const [topics, setTopics] = useState<readonly Topic[]>(channel?.topics ?? TOPICS);
   const [severity, setSeverity] = useState<Severity>(channel?.min_severity ?? 'info');
+  const [reader, setReader] = useState<string>(channel?.agent_id ?? '');
   const [problems, setProblems] = useState<Record<string, string>>({});
+  useResource(agents);
+  // An agent's channel is how it is woken; only an agent can be.
+  const wakeable = (agents.data.value ?? []).filter((agent) => agent.kind === 'agent');
 
   const configChanged = fields.some((field) => (values[field.key] ?? '') !== (initial[field.key] ?? ''));
   const clear = (key: string) => {
@@ -177,7 +183,7 @@ function ChannelForm({ type, channel, onBack, onBusy, onCancel, onSaved }: FormP
     setProblems(found);
     if (Object.keys(found).length > 0) return;
 
-    const input: ChannelInput = { name: name.trim(), topics: TOPICS.filter((topic) => topics.includes(topic)), min_severity: severity };
+    const input: ChannelInput = { name: name.trim(), topics: TOPICS.filter((topic) => topics.includes(topic)), min_severity: severity, agent_id: reader };
     if (!channel) input.type = type.id;
     if (!channel || configChanged || channel.config_unreadable) {
       // A config that cannot be read goes in whole, like a new channel's:
@@ -282,6 +288,16 @@ function ChannelForm({ type, channel, onBack, onBusy, onCancel, onSaved }: FormP
       >
         <Segmented value={severity} onChange={setSeverity} options={SEVERITIES.map((each) => ({ value: each, label: t(SEVERITY_WORDS[each]) }))} />
       </Field>
+
+      {type.id !== 'webpush' && wakeable.length > 0 && (
+        <Field label={t('settings.channels.form.reader')} help={t(reader ? 'settings.channels.form.reader.agentHelp' : 'settings.channels.form.reader.help')}>
+          <Select
+            value={reader}
+            onChange={setReader}
+            options={[{ value: '', label: t('settings.channels.form.reader.people') }, ...wakeable.map((agent) => ({ value: agent.id, label: agent.name }))]}
+          />
+        </Field>
+      )}
 
       {save.error !== undefined && (
         <p class="form-error" role="alert">

@@ -621,14 +621,14 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.change(w, r, "update_settings", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
-		c.About(core.SubjectSettings, "", "settings")
+		c.About(core.SubjectSettings, "", "")
 		return s.Engine.UpdateSettings(ctx, settings)
 	})
 }
 
 func (s *Server) handleDigest(w http.ResponseWriter, r *http.Request) {
 	s.change(w, r, "send_digest", http.StatusAccepted, func(ctx context.Context, c *ops.Call) (any, error) {
-		c.About(core.SubjectSystem, "", "digest")
+		c.About(core.SubjectSystem, "", "")
 		return map[string]any{"queued": true}, s.Engine.SendDigest(ctx)
 	})
 }
@@ -655,7 +655,7 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.change(w, r, "backup_now", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
-		c.About(core.SubjectSystem, "", "backup")
+		c.About(core.SubjectSystem, "", "")
 		path, err := s.Runner.Backup(ctx)
 		if err != nil {
 			return nil, err
@@ -690,7 +690,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.change(w, r, "import_bundle", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
-		c.About(core.SubjectSystem, "", "import")
+		c.About(core.SubjectSystem, "", "")
 		report, err := bundle.Import(ctx, s.Engine, parsed, bundle.ImportOptions{Settings: r.URL.Query().Get("settings") == "1"})
 		if err != nil {
 			return nil, err

@@ -3,7 +3,9 @@
 // where, ./parts.tsx draws it.
 //
 //   the verdict      one sentence, and the next thing that happens
-//   needs you        open problems, each with what can be done about it
+//   asks you         what agents ask the person to decide, at hand
+//   needs you        open problems, each with who has it and what can be
+//                    done about it; what an agent handed over comes first
 //   ahead            today, tomorrow, within a week, a month, later
 //   steady           everything with nothing ahead, in one line
 //   at the side      the month, and how long every balance lasts
@@ -22,7 +24,9 @@ import { overview } from '../../state/overview';
 import { providers } from '../../state/providers';
 import { useResource } from '../../state/resource';
 import { isSampling, sampleNow } from '../../state/sampling';
+import { pendingProposals } from '../../state/proposals';
 import { settings } from '../../state/settings';
+import { AskCard } from '../incident/ask';
 import { buildHorizon, verdictOf, type Horizon } from './horizon';
 import { AgendaRow, eventTitle, Library, MonthCard, Problem, RunwayCard, Steady, whenText } from './parts';
 
@@ -31,7 +35,9 @@ export default function NowPage(_props: PageProps) {
   useResource(overview);
   useResource(settings);
   useResource(providers);
+  useResource(pendingProposals);
   const data = overview.data.value;
+  const asks = pendingProposals.data.value ?? [];
 
   if (!data) {
     if (overview.error.value) return <ErrorState error={overview.error.value} onRetry={() => void overview.load()} />;
@@ -49,7 +55,7 @@ export default function NowPage(_props: PageProps) {
   return (
     <div class="now">
       <div class="now__main">
-        <Verdict data={data} horizon={horizon} horizonDays={horizonDays} />
+        <Verdict data={data} horizon={horizon} horizonDays={horizonDays} asks={asks.length} />
 
         {counts.channels === 0 && (
           <Banner
@@ -63,6 +69,19 @@ export default function NowPage(_props: PageProps) {
           >
             {t('overview.noChannel')}
           </Banner>
+        )}
+
+        {asks.length > 0 && (
+          <section class="now-group" aria-labelledby="now-asks">
+            <h2 class="now-group__title" id="now-asks">
+              {t('agents.asks.title')}
+            </h2>
+            <div class="asks">
+              {asks.map((proposal) => (
+                <AskCard key={proposal.id} proposal={proposal} onDecided={() => void pendingProposals.load()} />
+              ))}
+            </div>
+          </section>
         )}
 
         {horizon.now.length > 0 && (
@@ -121,13 +140,17 @@ export default function NowPage(_props: PageProps) {
 
 /** The sentence at the top: fine or not, what happens next, and how fresh
  *  that answer is. */
-function Verdict({ data, horizon, horizonDays }: { data: Overview; horizon: Horizon; horizonDays: number }) {
+function Verdict({ data, horizon, horizonDays, asks }: { data: Overview; horizon: Horizon; horizonDays: number; asks: number }) {
   const verdict = verdictOf(horizon.now);
+  // What an agent asks the person to decide needs them as much as a problem
+  // — calmly: a question, not an alarm.
+  const fresh = verdict.fresh + asks;
+  const tone = asks > 0 && (verdict.tone === 'ok' || verdict.tone === 'neutral') ? 'info' : verdict.tone;
 
   let title = t('overview.verdict.clear');
   let note: string | null = null;
-  if (verdict.fresh > 0) {
-    title = t('overview.verdict.attention', { n: verdict.fresh });
+  if (fresh > 0) {
+    title = t('overview.verdict.attention', { n: fresh });
     if (verdict.known > 0) note = t('overview.verdict.plusKnown', { n: verdict.known });
   } else if (verdict.known > 0) {
     title = t('overview.verdict.known');
@@ -139,11 +162,11 @@ function Verdict({ data, horizon, horizonDays }: { data: Overview; horizon: Hori
   // (styles/pages/now.css): the answer is there before a word of it is read.
   useEffect(() => {
     const root = document.documentElement;
-    root.dataset.verdict = verdict.tone;
+    root.dataset.verdict = tone;
     return () => {
       delete root.dataset.verdict;
     };
-  }, [verdict.tone]);
+  }, [tone]);
 
   // "Last read" is the most recent time anything was sampled or reported.
   let lastRead = 0;
@@ -157,7 +180,7 @@ function Verdict({ data, horizon, horizonDays }: { data: Overview; horizon: Hori
   const today = dayOf(now.value);
 
   return (
-    <header class={cx('verdict', `verdict--${verdict.tone}`)}>
+    <header class={cx('verdict', `verdict--${tone}`)}>
       <p class="verdict__date">
         <time dateTime={today}>{formatDay(today, { weekday: true })}</time>
       </p>

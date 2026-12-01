@@ -1,10 +1,12 @@
 // One typed function per endpoint of internal/api/server.go, in the same
 // order as its route table. Pages and stores call these; nothing else in the
 // app builds a URL.
-import { request, url } from './client';
+import { op, request, url } from './client';
 import type {
   AccountInput,
   AccountView,
+  AgentInput,
+  AgentView,
   ChannelInput,
   ChannelType,
   ChannelView,
@@ -12,15 +14,20 @@ import type {
   Definition,
   Delivery,
   ImportReport,
+  Inbox,
   Incident,
+  IncidentPage,
   IncidentState,
   IncidentView,
   Instant,
   List,
+  LogEntry,
   MeterInput,
   MeterView,
-  NewToken,
+  NewAgent,
+  OpIncident,
   Overview,
+  ProposalView,
   Push,
   RecurRule,
   ReminderInput,
@@ -35,8 +42,6 @@ import type {
   SystemInfo,
   TestInput,
   TestResult,
-  Token,
-  TokenInput,
 } from './types';
 
 const items = <T>(list: Promise<List<T>>): Promise<T[]> => list.then((body) => body.items);
@@ -172,10 +177,40 @@ export const testChannel = (channelId: string) =>
 
 // ---------- tokens ----------
 
-export const listTokens = () => items(request<List<Token>>('GET', '/tokens'));
-/** The answer carries the plaintext token, this once. */
-export const createToken = (input: TokenInput) => request<NewToken>('POST', '/tokens', input);
-export const deleteToken = (tokenId: string) => request<void>('DELETE', `/tokens/${id(tokenId)}`);
+// ---------- agents, and the work they share with the person ----------
+// These go through the operations, as an agent's calls do.
+
+export const listAgents = () => op<{ agents: AgentView[] }>('list_agents').then((out) => out.agents);
+export const addAgent = (input: AgentInput) => op<NewAgent>('add_agent', { ...input });
+export const updateAgent = (agent: string, input: AgentInput) => op<{ agent: AgentView }>('update_agent', { agent, ...input }).then((out) => out.agent);
+export const rotateAgentKey = (agent: string) => op<NewAgent>('rotate_agent_key', { agent });
+export const removeAgent = (agent: string) => op<{ removed: boolean }>('remove_agent', { agent });
+
+export const getInbox = () => op<Inbox>('inbox');
+export const getIncidentPage = (incident: string, signal?: AbortSignal) => op<IncidentPage>('get_incident', { incident }, { signal });
+export const takeIncident = (incident: string) => op<{ incident: OpIncident }>('take_incident', { incident });
+export const assignIncident = (incident: string, to: string, reason?: string) =>
+  op<{ incident: OpIncident }>('assign_incident', { incident, to, ...(reason ? { reason } : {}) });
+export const noteIncident = (incident: string, text: string) => op<{ incident: OpIncident }>('note_incident', { incident, text });
+export const acknowledgeIncident = (incident: string, reason?: string) =>
+  op<{ incident: OpIncident }>('acknowledge', { incident, ...(reason ? { reason } : {}) });
+
+export interface ActivityQuery {
+  before?: number;
+  limit?: number;
+  actor?: string;
+  types?: string[];
+  incident?: string;
+}
+export const listActivity = (query: ActivityQuery = {}, signal?: AbortSignal) =>
+  op<{ events: LogEntry[]; more: boolean }>('list_activity', { ...query }, { signal });
+
+export const listProposals = (state: 'pending' | 'decided' | 'all' = 'pending') =>
+  op<{ proposals: ProposalView[] }>('list_proposals', { state }).then((out) => out.proposals);
+export const approveProposal = (proposal: string, note?: string) =>
+  op<{ proposal: ProposalView }>('approve_proposal', { proposal, ...(note ? { note } : {}) }).then((out) => out.proposal);
+export const rejectProposal = (proposal: string, note?: string) =>
+  op<{ proposal: ProposalView }>('reject_proposal', { proposal, ...(note ? { note } : {}) }).then((out) => out.proposal);
 
 // ---------- settings and system ----------
 

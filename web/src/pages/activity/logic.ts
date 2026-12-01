@@ -124,7 +124,7 @@ export function deliveryState(delivery: Pick<Delivery, 'status' | 'attempts' | '
   return Date.parse(delivery.not_before) > nowMs + HELD_MARGIN ? 'held' : 'queued';
 }
 
-export type DropReason = 'muted' | 'resolved' | 'removed' | 'channelDeleted' | 'channelOff';
+export type DropReason = 'muted' | 'resolved' | 'removed' | 'channelDeleted' | 'channelOff' | 'handled' | 'handedOver';
 
 // The server's reasons for not sending (internal/engine/incidents.go,
 // dispatch.go; internal/store/channels.go). They arrive in last_error as
@@ -135,12 +135,21 @@ const DROP_REASONS = new Map<string, DropReason>([
   ['the subject was removed', 'removed'],
   ['the channel was deleted', 'channelDeleted'],
   ['the channel is gone or disabled', 'channelOff'],
+  ['handed over to the person', 'handedOver'],
 ]);
 
 /** Recognises why a notification was not sent. Undefined for anything else —
  *  a browser that stopped listening, say — which is shown as it came. */
 export function dropReason(lastError: string): DropReason | undefined {
+  // "handled by ops-agent: nobody needed waking" names who dealt with it.
+  if (lastError.startsWith('handled by ')) return 'handled';
   return DROP_REASONS.get(lastError);
+}
+
+/** Who dealt with a message's problem first, from the reason it was not sent. */
+export function handledBy(lastError: string): string {
+  const match = /^handled by (.+?): /.exec(lastError);
+  return match?.[1] ?? '';
 }
 
 export interface Run {

@@ -61,9 +61,12 @@ export function bucketOf(days: number): Bucket {
   return 'later';
 }
 
-/** Open incidents in the order they ask for a person: unacknowledged before
- *  acknowledged, then the worst first, then the oldest first. */
+/** Open incidents in the order they ask for a person: what an agent handed
+ *  to them first, then unacknowledged before acknowledged, then the worst
+ *  first, then the oldest first. */
 export function byUrgency(a: IncidentView, b: IncidentView): number {
+  const handed = Number(b.assignee?.kind === 'person') - Number(a.assignee?.kind === 'person');
+  if (handed !== 0) return handed;
   const acked = Number(a.acked_at !== null) - Number(b.acked_at !== null);
   if (acked !== 0) return acked;
   const rank = RANK[b.severity] - RANK[a.severity];
@@ -109,7 +112,9 @@ export function buildHorizon(data: Overview, nowMs: number, zone: string, horizo
   const today = dayOf(nowMs, zone);
 
   // A date that is merely near is not a problem: it belongs on its day.
-  const now = data.attention.filter((incident) => incident.state === 'open' && incident.kind !== 'due').sort(byUrgency);
+  // An approval is an agent asking, not something wrong: Now shows it among
+  // the asks (./index.tsx), from the proposals themselves.
+  const now = data.attention.filter((incident) => incident.state === 'open' && incident.kind !== 'due' && incident.kind !== 'approval').sort(byUrgency);
   const taken = new Set(now.map((incident) => `${incident.subject_type}:${incident.subject_id}`));
   const accountsTaken = new Set(now.filter((incident) => incident.subject_type === 'account').map((incident) => incident.subject_id));
 

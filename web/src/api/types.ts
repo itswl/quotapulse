@@ -159,8 +159,8 @@ export interface Reminder {
   updated_at: Instant;
 }
 
-export type SubjectType = 'meter' | 'account' | 'reminder' | 'channel';
-export type IncidentKind = 'level' | 'budget' | 'stale' | 'failing' | 'due' | 'delivery';
+export type SubjectType = 'meter' | 'account' | 'reminder' | 'channel' | 'proposal';
+export type IncidentKind = 'level' | 'budget' | 'stale' | 'failing' | 'due' | 'delivery' | 'approval';
 export type IncidentState = 'open' | 'resolved';
 
 /** core.Incident */
@@ -181,6 +181,23 @@ export interface Incident {
   acked_at: Instant | null;
   notified_at: Instant | null;
   notify_count: number;
+  /** Who owns it: the person or an agent; null while nobody does. */
+  assignee: Actor | null;
+  assigned_at: Instant | null;
+  acked_by: Actor | null;
+}
+
+// ---------- who did something (internal/core/agents.go) ----------
+
+export type ActorKind = 'person' | 'agent' | 'system';
+
+/** core.Actor: the person, an agent, or QuotaPulse itself. */
+export interface Actor {
+  kind: ActorKind;
+  id: string;
+  name: string;
+  /** dashboard, mcp, api or system; absent on an owner. */
+  via?: string;
 }
 
 export type Topic = 'meters' | 'dates' | 'system' | 'digest';
@@ -195,11 +212,13 @@ export interface Channel {
   topics: Topic[];
   min_severity: Severity;
   enabled: boolean;
+  /** The agent the channel wakes; empty for a channel people read. */
+  agent_id: string;
   created_at: Instant;
   updated_at: Instant;
 }
 
-export type DeliveryEvent = 'opened' | 'escalated' | 'reminder' | 'resolved' | 'digest' | 'test';
+export type DeliveryEvent = 'opened' | 'escalated' | 'reminder' | 'resolved' | 'digest' | 'test' | 'handoff' | 'assigned';
 export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'dropped';
 
 /** notify.Message (internal/notify/message.go): a delivery's rendered text. */
@@ -234,21 +253,13 @@ export interface Delivery {
   last_error: string;
   created_at: Instant;
   sent_at: Instant | null;
+  /** The agent a message to people was held back for, while it answered first. */
+  held_for: string;
 }
 
 export type Scope = 'read' | 'act' | 'ingest' | 'admin';
 
 /** core.Token */
-export interface Token {
-  id: string;
-  name: string;
-  prefix: string;
-  scopes: Scope[];
-  expires_at: Instant | null;
-  last_used_at: Instant | null;
-  created_at: Instant;
-}
-
 // ---------- settings (internal/core/settings.go) ----------
 
 export interface Settings {
@@ -272,6 +283,9 @@ export interface Settings {
   retention_days: number;
   upcoming_days: number;
   public_url: string;
+  /** The agent that answers first, by id ('' for nobody), and how long the
+   *  person's channels wait for it. */
+  responder: { agent: string; hold_minutes: number };
 }
 
 // ---------- forecasts (internal/forecast) ----------
@@ -400,6 +414,9 @@ export interface IncidentView extends Incident {
   facts: Fact[];
   /** Where on the dashboard the incident is best looked at. */
   path: string;
+  /** On the overview: the latest thing anyone said about it — an agent's
+   *  note, why it acknowledged, its hand-over. */
+  word?: { by: Actor; type: string; note: string; at: Instant };
 }
 
 export type ReminderState = 'upcoming' | 'soon' | 'today' | 'snoozed' | 'past' | 'disabled';
@@ -620,6 +637,8 @@ export interface ChannelInput {
   topics?: Topic[];
   min_severity?: Severity;
   enabled?: boolean;
+  /** The agent the channel wakes; '' for people. */
+  agent_id?: string;
 }
 
 /** notify.Type — GET /api/v1/channel-types */
@@ -644,18 +663,6 @@ export interface ChannelView extends Channel {
   /** Secrets masked. */
   config: Record<string, string>;
   health: ChannelHealth;
-}
-
-/** engine.TokenInput */
-export interface TokenInput {
-  name: string;
-  scopes: Scope[];
-  expires_at?: Instant;
-}
-
-/** engine.NewToken: `token` is the plaintext, shown this once. */
-export interface NewToken extends Token {
-  token: string;
 }
 
 /** engine.Push — POST /api/v1/ingest */
@@ -721,4 +728,128 @@ export interface ChannelView {
  *  a browser's push subscription makes them. */
 export interface ChannelType {
   managed?: boolean;
+}
+
+// ---------- the operations (internal/ops): what agents and the dashboard share ----------
+
+export type AgentKind = 'agent' | 'integration';
+
+/** ops.AgentView: never the key. */
+export interface AgentView {
+  id: string;
+  name: string;
+  kind: AgentKind;
+  description?: string;
+  scopes: Scope[];
+  propose: Scope[];
+  enabled: boolean;
+  key_prefix: string;
+  responder: boolean;
+  open_work: number;
+  expires_at?: Instant | null;
+  last_seen_at?: Instant | null;
+  created_at: Instant;
+}
+
+/** ops.newAgentOut: the key, this once, with how to connect with it. */
+export interface NewAgent {
+  agent: AgentView;
+  key: string;
+  connect: { mcp: unknown; url: string };
+}
+
+export interface AgentInput {
+  name?: string;
+  kind?: AgentKind;
+  description?: string;
+  scopes?: Scope[];
+  propose?: Scope[];
+  enabled?: boolean;
+  /** RFC 3339, or '' for none. */
+  expires_at?: string;
+  reason?: string;
+}
+
+/** ops.Change: one field a change changed. */
+export interface Change {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+/** ops.Entry: one entry in the log, told for whoever reads it. */
+export interface LogEntry {
+  /** 0 for a notification in an incident's timeline, which is not in the log. */
+  id?: number;
+  at: Instant;
+  type: string;
+  actor: Actor;
+  /** The actor's name as the reader sees it: "You", an agent's name, "QuotaPulse". */
+  by: string;
+  summary: string;
+  subject?: { type: string; id?: string; name?: string };
+  incident_id?: string;
+  note?: string;
+  changes?: Change[];
+  data?: Record<string, unknown>;
+}
+
+export type ProposalState = 'pending' | 'approved' | 'failed' | 'rejected' | 'withdrawn' | 'expired';
+
+/** ops.ProposalView */
+export interface ProposalView {
+  id: string;
+  op: string;
+  title: string;
+  agent: Actor;
+  reason?: string;
+  subject?: { type: string; id?: string; name?: string };
+  state: ProposalState;
+  input: Record<string, unknown>;
+  would?: string;
+  changes?: Change[];
+  events?: LogEntry[];
+  decided_by?: Actor | null;
+  decided_at?: Instant | null;
+  decision_note?: string;
+  error?: string;
+  incident_id?: string;
+  created_at: Instant;
+  expires_at: Instant;
+}
+
+/** The agent-shaped incident ops answer with (ops.Incident). */
+export interface OpIncident {
+  id: string;
+  kind: IncidentKind;
+  severity: Severity;
+  state: IncidentState;
+  headline: string;
+  detail?: string;
+  subject_type: SubjectType;
+  subject_id: string;
+  opened_at: Instant;
+  resolved_at?: Instant | null;
+  acknowledged: boolean;
+  assignee?: Actor | null;
+  acknowledged_by?: Actor | null;
+  proposal?: string;
+}
+
+/** ops.getIncidentOut */
+export interface IncidentPage {
+  incident: OpIncident;
+  timeline: LogEntry[];
+  meter?: { id: string; name: string; summary: string; unit: string; value?: number | null; status: string; headroom: string };
+  date?: { id: string; title: string; next?: Day; days?: number | null; rule: string; state: string };
+  proposal?: ProposalView;
+  /** What the person can do about it now, by operation name. */
+  can: string[];
+}
+
+/** ops.inboxOut, as the person reads it. */
+export interface Inbox {
+  assigned: OpIncident[];
+  asks?: ProposalView[];
+  next: string;
 }

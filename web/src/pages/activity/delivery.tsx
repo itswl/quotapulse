@@ -10,8 +10,9 @@ import { errorText } from '../../errors';
 import { formatClock, formatDateTime, formatTime, toMs } from '../../format';
 import { t, type TKey } from '../../i18n';
 import { Link } from '../../router';
+import { agentById } from '../../state/agents';
 import { now } from '../../state/clock';
-import { boldRuns, deliveryState, dropReason, isLocalPath, type DeliveryState, type DropReason } from './logic';
+import { boldRuns, deliveryState, dropReason, handledBy, isLocalPath, type DeliveryState, type DropReason } from './logic';
 
 // A state is an icon and a word; the colour only backs them up.
 const STATE: Record<DeliveryState, { icon: LucideIcon; tone: Tone; label: TKey }> = {
@@ -30,6 +31,8 @@ const EVENT: Record<DeliveryEvent, TKey> = {
   resolved: 'activity.event.resolved',
   digest: 'activity.event.digest',
   test: 'activity.event.test',
+  handoff: 'activity.event.handoff',
+  assigned: 'activity.event.assigned',
 };
 
 const DROPPED: Record<DropReason, TKey> = {
@@ -38,6 +41,8 @@ const DROPPED: Record<DropReason, TKey> = {
   removed: 'activity.drop.removed',
   channelDeleted: 'activity.drop.channelDeleted',
   channelOff: 'activity.drop.channelOff',
+  handled: 'activity.drop.handled',
+  handedOver: 'activity.drop.handedOver',
 };
 
 /** What there is to say about a notification beyond its state: a sentence of
@@ -45,6 +50,10 @@ const DROPPED: Record<DropReason, TKey> = {
 function explain(delivery: Delivery, state: DeliveryState): { note: string; error: string } {
   switch (state) {
     case 'held':
+      if (delivery.held_for) {
+        const agent = agentById(delivery.held_for)?.name ?? delivery.held_for;
+        return { note: t('activity.note.heldFor', { agent, time: formatClock(delivery.not_before) }), error: '' };
+      }
       return { note: t('activity.note.held', { time: formatClock(delivery.not_before) }), error: '' };
     case 'retrying':
       return { note: t('activity.note.retrying', { n: delivery.attempts, time: formatClock(delivery.not_before) }), error: delivery.last_error };
@@ -52,7 +61,7 @@ function explain(delivery: Delivery, state: DeliveryState): { note: string; erro
       return { note: delivery.attempts > 0 ? t('activity.note.failed', { n: delivery.attempts }) : '', error: delivery.last_error };
     case 'dropped': {
       const reason = dropReason(delivery.last_error);
-      return reason ? { note: t(DROPPED[reason]), error: '' } : { note: t('activity.note.dropped'), error: delivery.last_error };
+      return reason ? { note: t(DROPPED[reason], { agent: handledBy(delivery.last_error) }), error: '' } : { note: t('activity.note.dropped'), error: delivery.last_error };
     }
     case 'sent':
       // Queued in quiet hours and sent in the morning: the row's time is
