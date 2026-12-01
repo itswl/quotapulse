@@ -14,8 +14,9 @@ A small self-hosted service that watches two kinds of things:
 
 It says something when that changes: when a balance is on course to run out, when
 it gets worse, when it recovers, when a date is near. Not every morning. One
-binary, one SQLite file, a dashboard, and an MCP endpoint so your agents can ask it
-too.
+binary, one SQLite file, a dashboard — and agents working beside you: everything
+you can do in the dashboard, an agent can do over MCP, by itself or by asking you
+first, and everything it does is written down with why.
 
 [简体中文](README.zh-CN.md)
 
@@ -54,9 +55,12 @@ ntfy, Bark, a plain webhook, or the browser itself. Each channel picks its topic
 and how severe something must be. Delivery is retried from an outbox, and a
 channel that keeps failing is itself reported — through the others.
 
-**Agents can ask — and act.** `/mcp` gives an AI agent "what needs attention" and
-"does this account have headroom" before it starts a large job, and, under a scoped
-token, everything the dashboard can do.
+**Agents work beside you.** An agent can check headroom before a long run, keep
+your renewal dates, and take the routine problems itself: it answers first, deals
+with what it can, says what it did — and hands you the rest with a note, waking
+you only then. What it may do you decide per agent: directly, only by asking you
+first, or not at all. A change it asks for waits on your Now page, rehearsed, field
+by field; the log says who did what and why. See [docs/agents.md](docs/agents.md).
 
 **Anything can report in.** No API for it? Push the number:
 `POST /api/v1/ingest`. A pushed meter gets the same forecast and rules.
@@ -132,9 +136,10 @@ definition was verified.
 
 ## Agents
 
-Create a token under **Settings → Tokens** (`read` is enough to ask; add `act` to
-let an agent change dates or acknowledge incidents, `ingest` to report readings,
-`admin` for everything else) and point an MCP client at `/mcp`:
+Add an agent under **Settings → Agents**, and choose what it may do: `read` to
+ask, `act` to handle problems and dates, `ingest` to report readings, `admin` for
+everything else — each directly, by asking you first, or not at all. Its key is
+shown once, with what to paste into an MCP client:
 
 ```json
 {"mcpServers": {"quotapulse": {"type": "http", "url": "https://pulse.example/mcp",
@@ -143,21 +148,30 @@ let an agent change dates or acknowledge incidents, `ingest` to report readings,
 
 | | |
 | --- | --- |
-| `attention` | What is open right now and what is coming up. Start here |
-| `list_meters`, `get_meter` | Every meter with its forecast and a one-word `headroom`: `ok`, `low`, `exhausted`, `unknown` |
-| `list_dates`, `get_spend`, `list_activity` | Dates, a month of spend, incident history |
-| `add_date`, `complete_date`, `acknowledge`, `sample_now` | With the `act` scope |
-| `record_reading` | With the `ingest` scope |
+| `whoami`, `inbox` | What it may do, whether it answers first; what is its own to handle |
+| `attention`, `list_meters` | What is open and coming up; every meter with a one-word `headroom`: `ok`, `low`, `exhausted`, `unknown` |
+| `get_incident`, `acknowledge`, `note_incident`, `hand_over` | Work a problem: its timeline, saying what was done, handing it to you with a note |
+| `changes` | What happened since it last looked — a long poll that sleeps until something does |
+| `add_date`, `update_meter`, … | Every change takes a `reason` for the log, and most take `dry_run` to rehearse it |
 
-The tools say what they return. When to call them, and how to read the answers
-honestly, is in a skill: [`.agents/skills/quotapulse`](.agents/skills/quotapulse/SKILL.md).
-For example, a runway is a forecast and a quota is not money. The skill also
-checks an account before a costly job and turns "Mom's lunar birthday" into the
-right rule. An MCP client that speaks the **Skills extension** gets it from
-`/mcp` as the `quotapulse` skill, with nothing to install; any other client can
-read the same files as resources under `skill://quotapulse/`. To use it
-elsewhere, install it with `npx skills add itswl/quotapulse`, or copy the
-directory into your agent's skills folder.
+That is a handful of [about sixty operations](docs/operations.md) — everything the
+dashboard can do. The same operations answer over HTTP at
+`POST /api/v1/ops/{name}`, and from a shell: `quotapulse call whoami`.
+
+Let one agent **answer first**, and new problems go to it before you: your
+channels wait a few minutes, and if it deals with the problem you are never woken.
+Critical news reaches you at once regardless. [docs/agents.md](docs/agents.md) has
+the whole model.
+
+The tools say what they return. How to work QuotaPulse — reading a runway honestly,
+checking an account before a costly job, turning "Mom's lunar birthday" into the
+right rule, working a problem and handing it over — is in a skill:
+[`.agents/skills/quotapulse`](.agents/skills/quotapulse/SKILL.md). An MCP client
+that speaks the **Skills extension** gets it from `/mcp` as the `quotapulse` skill,
+with nothing to install; any other client can read the same files as resources
+under `skill://quotapulse/`. To use it elsewhere, install it with
+`npx skills add itswl/quotapulse`, or copy the directory into your agent's skills
+folder.
 
 ## Reporting from a script
 
@@ -193,11 +207,14 @@ and saves everything that can be read without the credentials.
 
 ## More
 
+- [docs/agents.md](docs/agents.md) — agents beside you: grants, the log, owners, answering first, asking first
+- [docs/operations.md](docs/operations.md) — every operation, for agents and scripts
 - [docs/API.md](docs/API.md) — the HTTP API, the webhook payload, Prometheus metrics
 - [docs/providers.md](docs/providers.md) — reading a platform
 - [docs/bundle.md](docs/bundle.md) — export, import, and starting from a file
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how it is built, and why
-- [docs/migrating-from-0.x.md](docs/migrating-from-0.x.md) — coming from an earlier version
+- [docs/upgrading-to-2.md](docs/upgrading-to-2.md) — coming from 1.x
+- [docs/migrating-from-0.x.md](docs/migrating-from-0.x.md) — coming from 0.x
 
 ## Development
 
