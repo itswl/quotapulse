@@ -47,7 +47,7 @@ func (s *Store) SetPasswordVerifier(ctx context.Context, verifier []byte) error 
 // ForgetPassword drops the password: every session ends, and nobody can sign
 // in until someone with a setup code chooses a new one.
 func (s *Store) ForgetPassword(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM kv WHERE key = ?", passwordKey)
+	_, err := s.q(ctx).ExecContext(ctx, "DELETE FROM kv WHERE key = ?", passwordKey)
 	return err
 }
 

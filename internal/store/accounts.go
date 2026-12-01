@@ -49,7 +49,7 @@ func (s *Store) scanAccount(row interface{ Scan(...any) error }) (core.Account, 
 
 // Accounts lists every account, by group and name.
 func (s *Store) Accounts(ctx context.Context) ([]core.Account, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+accountColumns+" FROM accounts ORDER BY grp, name")
+	rows, err := s.q(ctx).QueryContext(ctx, "SELECT "+accountColumns+" FROM accounts ORDER BY grp, name")
 	if err != nil {
 		return nil, err
 	}
@@ -67,12 +67,12 @@ func (s *Store) Accounts(ctx context.Context) ([]core.Account, error) {
 
 // Account loads one account.
 func (s *Store) Account(ctx context.Context, id string) (core.Account, error) {
-	return s.scanAccount(s.db.QueryRowContext(ctx, "SELECT "+accountColumns+" FROM accounts WHERE id = ?", id))
+	return s.scanAccount(s.q(ctx).QueryRowContext(ctx, "SELECT "+accountColumns+" FROM accounts WHERE id = ?", id))
 }
 
 // AccountByName loads one account by its name, which is unique.
 func (s *Store) AccountByName(ctx context.Context, name string) (core.Account, error) {
-	return s.scanAccount(s.db.QueryRowContext(ctx, "SELECT "+accountColumns+" FROM accounts WHERE name = ?", name))
+	return s.scanAccount(s.q(ctx).QueryRowContext(ctx, "SELECT "+accountColumns+" FROM accounts WHERE name = ?", name))
 }
 
 // CreateAccount inserts an account, assigning its ID and timestamps. A new
@@ -89,7 +89,7 @@ func (s *Store) CreateAccount(ctx context.Context, a *core.Account, now time.Tim
 		a.Status = core.StatusPending
 	}
 	a.CreatedAt, a.UpdatedAt = now.UTC().Truncate(time.Second), now.UTC().Truncate(time.Second)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO accounts
+	_, err = s.q(ctx).ExecContext(ctx, `INSERT INTO accounts
 		(id, name, provider, credential, grp, interval_s, enabled, status, last_error, failures, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Name, a.Provider, sealed, a.Group, a.Interval, boolInt(a.Enabled), a.Status, a.LastError, a.Failures,
@@ -104,7 +104,7 @@ func (s *Store) UpdateAccount(ctx context.Context, a core.Account, now time.Time
 	if err != nil {
 		return err
 	}
-	return affected(s.db.ExecContext(ctx, `UPDATE accounts SET
+	return affected(s.q(ctx).ExecContext(ctx, `UPDATE accounts SET
 		name = ?, provider = ?, credential = ?, grp = ?, interval_s = ?, enabled = ?, updated_at = ?
 		WHERE id = ?`,
 		a.Name, a.Provider, sealed, a.Group, a.Interval, boolInt(a.Enabled), unix(now), a.ID))
@@ -112,12 +112,12 @@ func (s *Store) UpdateAccount(ctx context.Context, a core.Account, now time.Time
 
 // DeleteAccount removes an account with its meters and their history.
 func (s *Store) DeleteAccount(ctx context.Context, id string) error {
-	return affected(s.db.ExecContext(ctx, "DELETE FROM accounts WHERE id = ?", id))
+	return affected(s.q(ctx).ExecContext(ctx, "DELETE FROM accounts WHERE id = ?", id))
 }
 
 // DueAccounts lists the enabled accounts whose next sample time has come.
 func (s *Store) DueAccounts(ctx context.Context, now time.Time) ([]core.Account, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+accountColumns+` FROM accounts
+	rows, err := s.q(ctx).QueryContext(ctx, "SELECT "+accountColumns+` FROM accounts
 		WHERE enabled = 1 AND (next_at IS NULL OR next_at <= ?) ORDER BY COALESCE(next_at, 0)`, unix(now))
 	if err != nil {
 		return nil, err
@@ -137,7 +137,7 @@ func (s *Store) DueAccounts(ctx context.Context, now time.Time) ([]core.Account,
 // ScheduleAccount moves an account's next sample time. Requesting an
 // immediate sample is just scheduling it for now.
 func (s *Store) ScheduleAccount(ctx context.Context, id string, at time.Time) error {
-	return affected(s.db.ExecContext(ctx, "UPDATE accounts SET next_at = ? WHERE id = ?", unix(at), id))
+	return affected(s.q(ctx).ExecContext(ctx, "UPDATE accounts SET next_at = ? WHERE id = ?", unix(at), id))
 }
 
 // Outcome is the result of sampling an account once.

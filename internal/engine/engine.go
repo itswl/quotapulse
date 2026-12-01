@@ -108,6 +108,62 @@ func (e *Engine) nudge() {
 	}
 }
 
+// wakeAfter nudges the background loop once what ctx is doing is committed:
+// woken earlier, it would look for work that is not there yet.
+func (e *Engine) wakeAfter(ctx context.Context) {
+	e.store.AfterCommit(ctx, e.nudge)
+}
+
+// changed tells the dashboard that part of the picture is stale, once the
+// change is committed.
+func (e *Engine) changed(ctx context.Context, topic string) {
+	e.store.AfterCommit(ctx, func() { e.hub.Publish(topic) })
+}
+
+// lockKey marks a context whose call chain holds the engine's lock.
+type lockKey struct{}
+
+// lock takes e.mu for the rest of a call and returns what releases it. When
+// the context already holds it — an operation that runs several engine calls
+// as one transaction — it is a no-op: sync.Mutex is not reentrant, and the
+// operation's own Hold covers the whole of it.
+func (e *Engine) lock(ctx context.Context) func() {
+	if held, _ := ctx.Value(lockKey{}).(*Engine); held == e {
+		return func() {}
+	}
+	e.mu.Lock()
+	return e.mu.Unlock
+}
+
+// Hold takes the engine's lock for everything done with the context it
+// returns, until release is called. An operation takes it before it opens
+// its transaction, which keeps one order — the engine's lock, then the
+// database's — for everyone, so the background loop and an operation can
+// never wait on each other in a circle.
+func (e *Engine) Hold(ctx context.Context) (held context.Context, release func()) {
+	if h, _ := ctx.Value(lockKey{}).(*Engine); h == e {
+		return ctx, func() {}
+	}
+	e.mu.Lock()
+	return context.WithValue(ctx, lockKey{}, e), e.mu.Unlock
+}
+
+// Atomic runs fn as one operation: under the engine's lock, in one
+// transaction. Everything fn changes is committed together or not at all,
+// and what it announces is announced after the commit.
+func (e *Engine) Atomic(ctx context.Context, fn func(context.Context) error) error {
+	ctx, release := e.Hold(ctx)
+	defer release()
+	return e.store.Atomic(ctx, fn)
+}
+
+// Rehearse runs fn exactly as Atomic would, and then undoes it.
+func (e *Engine) Rehearse(ctx context.Context, fn func(context.Context) error) error {
+	ctx, release := e.Hold(ctx)
+	defer release()
+	return e.store.Rehearse(ctx, fn)
+}
+
 // Errors the API maps to status codes.
 var (
 	ErrNotFound = store.ErrNotFound
