@@ -38,7 +38,7 @@ func scanIncident(row interface{ Scan(...any) error }) (core.Incident, error) {
 }
 
 func (s *Store) queryIncidents(ctx context.Context, tail string, args ...any) ([]core.Incident, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+incidentColumns+" FROM incidents "+tail, args...)
+	rows, err := s.q(ctx).QueryContext(ctx, "SELECT "+incidentColumns+" FROM incidents "+tail, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func (s *Store) OpenIncidentsOf(ctx context.Context, subjectType, subjectID stri
 
 // Incident loads one incident.
 func (s *Store) Incident(ctx context.Context, id string) (core.Incident, error) {
-	return scanIncident(s.db.QueryRowContext(ctx, "SELECT "+incidentColumns+" FROM incidents WHERE id = ?", id))
+	return scanIncident(s.q(ctx).QueryRowContext(ctx, "SELECT "+incidentColumns+" FROM incidents WHERE id = ?", id))
 }
 
 // IncidentFilter narrows a history listing.
@@ -118,7 +118,7 @@ func (s *Store) SaveIncident(ctx context.Context, i core.Incident) error {
 	if i.Data == nil {
 		i.Data = map[string]any{}
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO incidents
+	_, err := s.q(ctx).ExecContext(ctx, `INSERT INTO incidents
 		(id, subject_type, subject_id, kind, dedup, severity, state, reason, title, data,
 		 opened_at, updated_at, resolved_at, acked_at, notified_at, notify_count)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

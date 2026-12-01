@@ -49,7 +49,7 @@ func (s *Store) scanChannel(row interface{ Scan(...any) error }) (core.Channel, 
 
 // Channels lists every channel by name.
 func (s *Store) Channels(ctx context.Context) ([]core.Channel, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+channelColumns+" FROM channels ORDER BY name")
+	rows, err := s.q(ctx).QueryContext(ctx, "SELECT "+channelColumns+" FROM channels ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func (s *Store) Channels(ctx context.Context) ([]core.Channel, error) {
 
 // Channel loads one channel.
 func (s *Store) Channel(ctx context.Context, id string) (core.Channel, error) {
-	return s.scanChannel(s.db.QueryRowContext(ctx, "SELECT "+channelColumns+" FROM channels WHERE id = ?", id))
+	return s.scanChannel(s.q(ctx).QueryRowContext(ctx, "SELECT "+channelColumns+" FROM channels WHERE id = ?", id))
 }
 
 // CreateChannel inserts a channel, assigning its ID and timestamps.
@@ -80,7 +80,7 @@ func (s *Store) CreateChannel(ctx context.Context, c *core.Channel, now time.Tim
 		c.ID = core.NewID("chn")
 	}
 	c.CreatedAt, c.UpdatedAt = now.UTC().Truncate(time.Second), now.UTC().Truncate(time.Second)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO channels
+	_, err = s.q(ctx).ExecContext(ctx, `INSERT INTO channels
 		(id, name, type, config, topics, min_severity, enabled, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.Name, c.Type, sealed, mustJSON(c.Topics), string(c.MinSeverity), boolInt(c.Enabled),
@@ -94,7 +94,7 @@ func (s *Store) UpdateChannel(ctx context.Context, c core.Channel, now time.Time
 	if err != nil {
 		return err
 	}
-	return affected(s.db.ExecContext(ctx, `UPDATE channels SET
+	return affected(s.q(ctx).ExecContext(ctx, `UPDATE channels SET
 		name = ?, type = ?, config = ?, topics = ?, min_severity = ?, enabled = ?, updated_at = ?
 		WHERE id = ?`,
 		c.Name, c.Type, sealed, mustJSON(c.Topics), string(c.MinSeverity), boolInt(c.Enabled), unix(now), c.ID))
@@ -139,7 +139,7 @@ func scanDelivery(row interface{ Scan(...any) error }) (core.Delivery, error) {
 }
 
 func (s *Store) queryDeliveries(ctx context.Context, tail string, args ...any) ([]core.Delivery, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+deliveryColumns+" FROM deliveries "+tail, args...)
+	rows, err := s.q(ctx).QueryContext(ctx, "SELECT "+deliveryColumns+" FROM deliveries "+tail, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +160,7 @@ func (s *Store) Enqueue(ctx context.Context, d *core.Delivery) error {
 	if d.Status == "" {
 		d.Status = core.DeliveryPending
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO deliveries
+	result, err := s.q(ctx).ExecContext(ctx, `INSERT INTO deliveries
 		(incident_id, event, channel_id, channel, message, status, attempts, not_before, last_error, created_at, sent_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.IncidentID, d.Event, d.ChannelID, d.Channel, string(d.Message), d.Status, d.Attempts,
@@ -179,14 +179,14 @@ func (s *Store) DueDeliveries(ctx context.Context, now time.Time, limit int) ([]
 
 // SaveDelivery records the outcome of an attempt.
 func (s *Store) SaveDelivery(ctx context.Context, d core.Delivery) error {
-	return affected(s.db.ExecContext(ctx, `UPDATE deliveries SET
+	return affected(s.q(ctx).ExecContext(ctx, `UPDATE deliveries SET
 		status = ?, attempts = ?, not_before = ?, last_error = ?, sent_at = ? WHERE id = ?`,
 		d.Status, d.Attempts, unix(d.NotBefore), d.LastError, unixPtr(d.SentAt), d.ID))
 }
 
 // Delivery loads one delivery.
 func (s *Store) Delivery(ctx context.Context, id int64) (core.Delivery, error) {
-	return scanDelivery(s.db.QueryRowContext(ctx, "SELECT "+deliveryColumns+" FROM deliveries WHERE id = ?", id))
+	return scanDelivery(s.q(ctx).QueryRowContext(ctx, "SELECT "+deliveryColumns+" FROM deliveries WHERE id = ?", id))
 }
 
 // DeliveryFilter narrows the notification log.
@@ -229,7 +229,7 @@ func (s *Store) Deliveries(ctx context.Context, f DeliveryFilter) ([]core.Delive
 // recovers before its "it broke" message left the quiet-hours queue, sending
 // that message would be news of a problem that no longer exists.
 func (s *Store) DropPendingFor(ctx context.Context, incidentID, reason string) (int, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE deliveries SET status = ?, last_error = ?
+	result, err := s.q(ctx).ExecContext(ctx, `UPDATE deliveries SET status = ?, last_error = ?
 		WHERE incident_id = ? AND status = ?`, core.DeliveryDropped, reason, incidentID, core.DeliveryPending)
 	if err != nil {
 		return 0, err
@@ -249,7 +249,7 @@ type ChannelHealth struct {
 
 // ChannelsHealth summarizes each channel's last few finished deliveries.
 func (s *Store) ChannelsHealth(ctx context.Context) (map[string]ChannelHealth, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT channel_id, status, last_error, COALESCE(sent_at, created_at)
+	rows, err := s.q(ctx).QueryContext(ctx, `SELECT channel_id, status, last_error, COALESCE(sent_at, created_at)
 		FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY channel_id ORDER BY id DESC) AS n
 		      FROM deliveries WHERE status IN ('sent', 'failed'))
 		WHERE n <= 10 ORDER BY channel_id, id DESC`)

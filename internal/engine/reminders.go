@@ -84,8 +84,7 @@ func (e *Engine) EvaluateReminders(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock(ctx)()
 	changed := false
 	for _, r := range reminders {
 		moved, err := e.judgeReminder(ctx, r, settings)
@@ -95,8 +94,8 @@ func (e *Engine) EvaluateReminders(ctx context.Context) error {
 		changed = changed || moved
 	}
 	if changed {
-		e.hub.Publish(ChangedIncidents)
-		e.hub.Publish(ChangedReminders)
+		e.changed(ctx, ChangedIncidents)
+		e.changed(ctx, ChangedReminders)
 	}
 	return nil
 }

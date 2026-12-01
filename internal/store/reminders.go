@@ -69,7 +69,7 @@ func nullDate(d *recur.Date) any {
 // Reminders lists every reminder, oldest first. Callers sort by next
 // occurrence, which only they can compute.
 func (s *Store) Reminders(ctx context.Context) ([]core.Reminder, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+reminderColumns+" FROM reminders ORDER BY created_at, id")
+	rows, err := s.q(ctx).QueryContext(ctx, "SELECT "+reminderColumns+" FROM reminders ORDER BY created_at, id")
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +87,7 @@ func (s *Store) Reminders(ctx context.Context) ([]core.Reminder, error) {
 
 // Reminder loads one reminder.
 func (s *Store) Reminder(ctx context.Context, id string) (core.Reminder, error) {
-	return scanReminder(s.db.QueryRowContext(ctx, "SELECT "+reminderColumns+" FROM reminders WHERE id = ?", id))
+	return scanReminder(s.q(ctx).QueryRowContext(ctx, "SELECT "+reminderColumns+" FROM reminders WHERE id = ?", id))
 }
 
 // CreateReminder inserts a reminder, assigning its ID and timestamps.
@@ -96,7 +96,7 @@ func (s *Store) CreateReminder(ctx context.Context, r *core.Reminder, now time.T
 		r.ID = core.NewID("rem")
 	}
 	r.CreatedAt, r.UpdatedAt = now.UTC().Truncate(time.Second), now.UTC().Truncate(time.Second)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO reminders
+	_, err := s.q(ctx).ExecContext(ctx, `INSERT INTO reminders
 		(id, title, kind, rule, lead_days, amount, currency, grp, notes, done_through, snoozed_until,
 		 enabled, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -108,7 +108,7 @@ func (s *Store) CreateReminder(ctx context.Context, r *core.Reminder, now time.T
 
 // UpdateReminder saves every editable field of a reminder.
 func (s *Store) UpdateReminder(ctx context.Context, r core.Reminder, now time.Time) error {
-	return affected(s.db.ExecContext(ctx, `UPDATE reminders SET
+	return affected(s.q(ctx).ExecContext(ctx, `UPDATE reminders SET
 		title = ?, kind = ?, rule = ?, lead_days = ?, amount = ?, currency = ?, grp = ?, notes = ?,
 		done_through = ?, snoozed_until = ?, enabled = ?, updated_at = ?
 		WHERE id = ?`,
@@ -118,5 +118,5 @@ func (s *Store) UpdateReminder(ctx context.Context, r core.Reminder, now time.Ti
 
 // DeleteReminder removes a reminder.
 func (s *Store) DeleteReminder(ctx context.Context, id string) error {
-	return affected(s.db.ExecContext(ctx, "DELETE FROM reminders WHERE id = ?", id))
+	return affected(s.q(ctx).ExecContext(ctx, "DELETE FROM reminders WHERE id = ?", id))
 }

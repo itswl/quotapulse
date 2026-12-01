@@ -40,7 +40,7 @@ func scanToken(row interface{ Scan(...any) error }) (core.Token, error) {
 
 // Tokens lists every token by name.
 func (s *Store) Tokens(ctx context.Context) ([]core.Token, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+tokenColumns+" FROM tokens ORDER BY name")
+	rows, err := s.q(ctx).QueryContext(ctx, "SELECT "+tokenColumns+" FROM tokens ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func (s *Store) ImportToken(ctx context.Context, t *core.Token, plaintext string
 	runes := []rune(plaintext)
 	t.Prefix = string(runes[:min(len(runes), 6)]) + "…"
 	t.CreatedAt = now.UTC().Truncate(time.Second)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO tokens (id, name, hash, prefix, scopes, expires_at, created_at)
+	_, err := s.q(ctx).ExecContext(ctx, `INSERT INTO tokens (id, name, hash, prefix, scopes, expires_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Name, secret.HashToken(plaintext), t.Prefix, mustJSON(t.Scopes), unixPtr(t.ExpiresAt), unix(t.CreatedAt))
 	return conflict(err)
@@ -86,7 +86,7 @@ func (s *Store) RestoreToken(ctx context.Context, t *core.Token, hash, prefix st
 	}
 	t.Prefix = prefix
 	t.CreatedAt = now.UTC().Truncate(time.Second)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO tokens (id, name, hash, prefix, scopes, expires_at, created_at)
+	_, err := s.q(ctx).ExecContext(ctx, `INSERT INTO tokens (id, name, hash, prefix, scopes, expires_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Name, hash, t.Prefix, mustJSON(t.Scopes), unixPtr(t.ExpiresAt), unix(t.CreatedAt))
 	return conflict(err)
@@ -94,7 +94,7 @@ func (s *Store) RestoreToken(ctx context.Context, t *core.Token, hash, prefix st
 
 // TokenHashes maps token IDs to their stored hashes, for a backup.
 func (s *Store) TokenHashes(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, hash FROM tokens")
+	rows, err := s.q(ctx).QueryContext(ctx, "SELECT id, hash FROM tokens")
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func (s *Store) TokenHashes(ctx context.Context) (map[string]string, error) {
 
 // DeleteToken revokes a token.
 func (s *Store) DeleteToken(ctx context.Context, id string) error {
-	return affected(s.db.ExecContext(ctx, "DELETE FROM tokens WHERE id = ?", id))
+	return affected(s.q(ctx).ExecContext(ctx, "DELETE FROM tokens WHERE id = ?", id))
 }
 
 // lastUsedGranularity is how stale last_used_at may be. An agent polling
@@ -125,13 +125,13 @@ func (s *Store) Authenticate(ctx context.Context, plaintext string, now time.Tim
 	if plaintext == "" {
 		return core.Token{}, false
 	}
-	token, err := scanToken(s.db.QueryRowContext(ctx,
+	token, err := scanToken(s.q(ctx).QueryRowContext(ctx,
 		"SELECT "+tokenColumns+" FROM tokens WHERE hash = ?", secret.HashToken(plaintext)))
 	if err != nil || token.Expired(now) {
 		return core.Token{}, false
 	}
 	if token.LastUsedAt == nil || now.Sub(*token.LastUsedAt) >= lastUsedGranularity {
-		_, _ = s.db.ExecContext(ctx, "UPDATE tokens SET last_used_at = ? WHERE id = ?", unix(now), token.ID)
+		_, _ = s.q(ctx).ExecContext(ctx, "UPDATE tokens SET last_used_at = ? WHERE id = ?", unix(now), token.ID)
 	}
 	return token, true
 }
@@ -140,7 +140,7 @@ func (s *Store) Authenticate(ctx context.Context, plaintext string, now time.Tim
 
 // CustomProviders lists the definitions saved from the dashboard.
 func (s *Store) CustomProviders(ctx context.Context) ([]provider.Definition, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT definition FROM providers ORDER BY id")
+	rows, err := s.q(ctx).QueryContext(ctx, "SELECT definition FROM providers ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +164,7 @@ func (s *Store) CustomProviders(ctx context.Context) ([]provider.Definition, err
 // CustomProvider loads one saved definition.
 func (s *Store) CustomProvider(ctx context.Context, id string) (provider.Definition, error) {
 	var raw string
-	err := s.db.QueryRowContext(ctx, "SELECT definition FROM providers WHERE id = ?", id).Scan(&raw)
+	err := s.q(ctx).QueryRowContext(ctx, "SELECT definition FROM providers WHERE id = ?", id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return provider.Definition{}, ErrNotFound
 	}
@@ -182,7 +182,7 @@ func (s *Store) CustomProvider(ctx context.Context, id string) (provider.Definit
 // SaveProvider inserts or replaces a saved definition.
 func (s *Store) SaveProvider(ctx context.Context, def provider.Definition, now time.Time) error {
 	def.Builtin, def.Checked = false, ""
-	_, err := s.db.ExecContext(ctx, `INSERT INTO providers (id, definition, created_at, updated_at)
+	_, err := s.q(ctx).ExecContext(ctx, `INSERT INTO providers (id, definition, created_at, updated_at)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET definition = excluded.definition, updated_at = excluded.updated_at`,
 		def.ID, mustJSON(def), unix(now), unix(now))
@@ -191,13 +191,13 @@ func (s *Store) SaveProvider(ctx context.Context, def provider.Definition, now t
 
 // DeleteProvider removes a saved definition.
 func (s *Store) DeleteProvider(ctx context.Context, id string) error {
-	return affected(s.db.ExecContext(ctx, "DELETE FROM providers WHERE id = ?", id))
+	return affected(s.q(ctx).ExecContext(ctx, "DELETE FROM providers WHERE id = ?", id))
 }
 
 // ProviderInUse counts the accounts that use a definition.
 func (s *Store) ProviderInUse(ctx context.Context, id string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM accounts WHERE provider = ?", id).Scan(&n)
+	err := s.q(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM accounts WHERE provider = ?", id).Scan(&n)
 	return n, err
 }
 
@@ -253,7 +253,7 @@ type Stats struct {
 // Stats counts what is stored.
 func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	var st Stats
-	err := s.db.QueryRowContext(ctx, `SELECT
+	err := s.q(ctx).QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM accounts), (SELECT COUNT(*) FROM meters), (SELECT COUNT(*) FROM readings),
 		(SELECT COUNT(*) FROM reminders), (SELECT COUNT(*) FROM incidents), (SELECT COUNT(*) FROM deliveries),
 		(SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size())`).
@@ -265,7 +265,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 // reminders, no channels. A fresh database is offered the bootstrap bundle.
 func (s *Store) Empty(ctx context.Context) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT
+	err := s.q(ctx).QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM accounts) + (SELECT COUNT(*) FROM reminders) + (SELECT COUNT(*) FROM channels)
 		+ (SELECT COUNT(*) FROM meters) + (SELECT COUNT(*) FROM tokens)`).Scan(&n)
 	return n == 0, err

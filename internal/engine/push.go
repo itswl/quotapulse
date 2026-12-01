@@ -133,7 +133,7 @@ func (e *Engine) SubscribePush(ctx context.Context, name string, sub PushSubscri
 			if err := e.store.UpdateChannel(ctx, c, e.now()); err != nil {
 				return ChannelView{}, err
 			}
-			e.hub.Publish(ChangedSettings)
+			e.changed(ctx, ChangedSettings)
 			return e.channelView(ctx, c.ID, lang)
 		}
 	}
@@ -160,7 +160,7 @@ func (e *Engine) SubscribePush(ctx context.Context, name string, sub PushSubscri
 	if err := e.store.CreateChannel(ctx, &channel, e.now()); err != nil {
 		return ChannelView{}, err
 	}
-	e.hub.Publish(ChangedSettings)
+	e.changed(ctx, ChangedSettings)
 	return e.channelView(ctx, channel.ID, lang)
 }
 
@@ -171,9 +171,9 @@ func (e *Engine) forgetBrowser(ctx context.Context, channel core.Channel) {
 		e.log.Error("could not remove an expired browser channel", "channel", channel.Name, "error", err)
 		return
 	}
-	e.mu.Lock()
+	unlock := e.lock(ctx)
 	_ = e.closeSubject(ctx, core.SubjectChannel, channel.ID)
-	e.mu.Unlock()
+	unlock()
 	e.log.Info("removed a browser channel whose subscription expired", "channel", channel.Name)
-	e.hub.Publish(ChangedSettings)
+	e.changed(ctx, ChangedSettings)
 }

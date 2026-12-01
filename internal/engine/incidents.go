@@ -239,8 +239,8 @@ func (e *Engine) announceTo(ctx context.Context, inc *core.Incident, event strin
 	if queued > 0 {
 		inc.NotifiedAt = &now
 		inc.NotifyCount++
-		e.hub.Publish(ChangedActivity)
-		e.nudge()
+		e.changed(ctx, ChangedActivity)
+		e.wakeAfter(ctx)
 	}
 	return queued
 }
@@ -252,8 +252,7 @@ func sameData(a, b map[string]any) bool {
 
 // Ack marks an incident as seen: it stays open, but stops nudging.
 func (e *Engine) Ack(ctx context.Context, id string, acked bool) (core.Incident, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock(ctx)()
 	inc, err := e.store.Incident(ctx, id)
 	if err != nil {
 		return inc, err
@@ -271,7 +270,7 @@ func (e *Engine) Ack(ctx context.Context, id string, acked bool) (core.Incident,
 	if err := e.store.SaveIncident(ctx, inc); err != nil {
 		return inc, err
 	}
-	e.hub.Publish(ChangedIncidents)
+	e.changed(ctx, ChangedIncidents)
 	return inc, nil
 }
 

@@ -46,7 +46,7 @@ func (e *Engine) Dispatch(ctx context.Context) int {
 		touched[d.ChannelID] = true
 	}
 	if len(due) > 0 {
-		e.hub.Publish(ChangedActivity)
+		e.changed(ctx, ChangedActivity)
 	}
 	for channelID := range touched {
 		if err := e.judgeChannel(ctx, channelID); err != nil {
@@ -128,8 +128,7 @@ func (e *Engine) send(ctx context.Context, channel core.Channel, msg notify.Mess
 func (e *Engine) judgeChannel(ctx context.Context, channelID string) error {
 	channel, err := e.store.Channel(ctx, channelID)
 	if errors.Is(err, store.ErrNotFound) {
-		e.mu.Lock()
-		defer e.mu.Unlock()
+		defer e.lock(ctx)()
 		return e.closeSubject(ctx, core.SubjectChannel, channelID)
 	}
 	if err != nil {
@@ -150,12 +149,11 @@ func (e *Engine) judgeChannel(ctx context.Context, channelID string) error {
 			Data: toMap(DeliveryData{ChannelType: channel.Type, Error: h.LastError, Failures: h.FailedInARow}),
 		})
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock(ctx)()
 	sub := subject{Type: core.SubjectChannel, ID: channel.ID, Title: channel.Name, SkipChannel: channel.ID}
 	changed, err := e.reconcile(ctx, sub, []string{core.IncidentDelivery}, conds, nil, settings)
 	if changed {
-		e.hub.Publish(ChangedIncidents)
+		e.changed(ctx, ChangedIncidents)
 	}
 	return err
 }
@@ -188,7 +186,7 @@ func (e *Engine) TestChannel(ctx context.Context, id string) error {
 	if err := e.store.Enqueue(ctx, &d); err != nil {
 		return err
 	}
-	e.hub.Publish(ChangedActivity)
+	e.changed(ctx, ChangedActivity)
 	if err := e.judgeChannel(ctx, channel.ID); err != nil {
 		e.log.Error("could not judge a channel", "error", err)
 	}
@@ -214,8 +212,8 @@ func (e *Engine) RetryDelivery(ctx context.Context, id int64) (core.Delivery, er
 	if err := e.store.SaveDelivery(ctx, d); err != nil {
 		return d, err
 	}
-	e.hub.Publish(ChangedActivity)
-	e.nudge()
+	e.changed(ctx, ChangedActivity)
+	e.wakeAfter(ctx)
 	return d, nil
 }
 
@@ -322,8 +320,8 @@ func (e *Engine) SendDigest(ctx context.Context) error {
 			return err
 		}
 	}
-	e.hub.Publish(ChangedActivity)
-	e.nudge()
+	e.changed(ctx, ChangedActivity)
+	e.wakeAfter(ctx)
 	return nil
 }
 

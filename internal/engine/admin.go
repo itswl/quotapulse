@@ -123,8 +123,8 @@ func (e *Engine) CreateAccount(ctx context.Context, in AccountInput, lang string
 		}
 		return AccountView{}, err
 	}
-	e.hub.Publish(ChangedMeters)
-	e.nudge()
+	e.changed(ctx, ChangedMeters)
+	e.wakeAfter(ctx)
 	return e.AccountView(ctx, account.ID, lang)
 }
 
@@ -187,14 +187,13 @@ func (e *Engine) UpdateAccount(ctx context.Context, id string, in AccountInput, 
 	if credentialChanged || (account.Enabled && !wasEnabled) {
 		_ = e.RequestSample(ctx, account.ID) // a new key deserves an immediate verdict
 	}
-	e.hub.Publish(ChangedMeters)
+	e.changed(ctx, ChangedMeters)
 	return e.AccountView(ctx, account.ID, lang)
 }
 
 // closeAccount quietly ends everything open on an account and its meters.
 func (e *Engine) closeAccount(ctx context.Context, id string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock(ctx)()
 	meters, err := e.store.MetersOf(ctx, id)
 	if err != nil {
 		return err
@@ -207,14 +206,13 @@ func (e *Engine) closeAccount(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	e.hub.Publish(ChangedIncidents)
+	e.changed(ctx, ChangedIncidents)
 	return nil
 }
 
 // DeleteAccount removes an account, its meters and their history.
 func (e *Engine) DeleteAccount(ctx context.Context, id string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock(ctx)()
 	meters, err := e.store.MetersOf(ctx, id)
 	if err != nil {
 		return err
@@ -230,8 +228,8 @@ func (e *Engine) DeleteAccount(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	e.hub.Publish(ChangedMeters)
-	e.hub.Publish(ChangedIncidents)
+	e.changed(ctx, ChangedMeters)
+	e.changed(ctx, ChangedIncidents)
 	return nil
 }
 
@@ -409,15 +407,14 @@ func (e *Engine) saveAndJudge(ctx context.Context, meter core.Meter) error {
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock(ctx)()
 	if err := e.store.UpdateMeter(ctx, meter, e.now()); err != nil {
 		return err
 	}
 	if err := e.judgeMeter(ctx, meter, settings); err != nil {
 		return err
 	}
-	e.hub.Publish(ChangedMeters)
+	e.changed(ctx, ChangedMeters)
 	return nil
 }
 
@@ -439,16 +436,15 @@ func (e *Engine) DeleteMeter(ctx context.Context, id string) error {
 			return invalid("this meter is still reported by its account; hide it instead")
 		}
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock(ctx)()
 	if err := e.store.DeleteMeter(ctx, id); err != nil {
 		return err
 	}
 	if err := e.closeSubject(ctx, core.SubjectMeter, id); err != nil {
 		return err
 	}
-	e.hub.Publish(ChangedMeters)
-	e.hub.Publish(ChangedIncidents)
+	e.changed(ctx, ChangedMeters)
+	e.changed(ctx, ChangedIncidents)
 	return nil
 }
 
@@ -643,29 +639,28 @@ func (e *Engine) changeReminder(ctx context.Context, id, lang string, change fun
 }
 
 func (e *Engine) afterReminder(ctx context.Context, r core.Reminder, s core.Settings, lang string) (ReminderView, error) {
-	e.mu.Lock()
+	unlock := e.lock(ctx)
 	_, err := e.judgeReminder(ctx, r, s)
-	e.mu.Unlock()
+	unlock()
 	if err != nil {
 		return ReminderView{}, err
 	}
-	e.hub.Publish(ChangedReminders)
-	e.hub.Publish(ChangedIncidents)
+	e.changed(ctx, ChangedReminders)
+	e.changed(ctx, ChangedIncidents)
 	return e.ReminderView(ctx, r.ID, lang)
 }
 
 // DeleteReminder removes a reminder.
 func (e *Engine) DeleteReminder(ctx context.Context, id string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock(ctx)()
 	if err := e.store.DeleteReminder(ctx, id); err != nil {
 		return err
 	}
 	if err := e.closeSubject(ctx, core.SubjectReminder, id); err != nil {
 		return err
 	}
-	e.hub.Publish(ChangedReminders)
-	e.hub.Publish(ChangedIncidents)
+	e.changed(ctx, ChangedReminders)
+	e.changed(ctx, ChangedIncidents)
 	return nil
 }
 
@@ -830,7 +825,7 @@ func (e *Engine) CreateChannel(ctx context.Context, in ChannelInput, lang string
 		}
 		return ChannelView{}, err
 	}
-	e.hub.Publish(ChangedSettings)
+	e.changed(ctx, ChangedSettings)
 	return e.channelView(ctx, c.ID, lang)
 }
 
@@ -849,7 +844,7 @@ func (e *Engine) UpdateChannel(ctx context.Context, id string, in ChannelInput, 
 		}
 		return ChannelView{}, err
 	}
-	e.hub.Publish(ChangedSettings)
+	e.changed(ctx, ChangedSettings)
 	return e.channelView(ctx, id, lang)
 }
 
@@ -858,11 +853,11 @@ func (e *Engine) DeleteChannel(ctx context.Context, id string) error {
 	if err := e.store.DeleteChannel(ctx, id); err != nil {
 		return err
 	}
-	e.mu.Lock()
+	unlock := e.lock(ctx)
 	err := e.closeSubject(ctx, core.SubjectChannel, id)
-	e.mu.Unlock()
-	e.hub.Publish(ChangedSettings)
-	e.hub.Publish(ChangedIncidents)
+	unlock()
+	e.changed(ctx, ChangedSettings)
+	e.changed(ctx, ChangedIncidents)
 	return err
 }
 
@@ -945,7 +940,7 @@ func (e *Engine) SaveProvider(ctx context.Context, def provider.Definition) (pro
 	if err := e.store.SaveProvider(ctx, def, e.now()); err != nil {
 		return def, err
 	}
-	e.hub.Publish(ChangedSettings)
+	e.changed(ctx, ChangedSettings)
 	return e.store.CustomProvider(ctx, def.ID)
 }
 
@@ -964,7 +959,7 @@ func (e *Engine) DeleteProvider(ctx context.Context, id string) error {
 	if err := e.store.DeleteProvider(ctx, id); err != nil {
 		return err
 	}
-	e.hub.Publish(ChangedSettings)
+	e.changed(ctx, ChangedSettings)
 	return nil
 }
 
@@ -984,7 +979,7 @@ func (e *Engine) LearnPublicURL(ctx context.Context, address string) (bool, erro
 	if err := e.store.SaveSettings(ctx, s); err != nil {
 		return false, err
 	}
-	e.hub.Publish(ChangedSettings)
+	e.changed(ctx, ChangedSettings)
 	return true, nil
 }
 
@@ -1009,7 +1004,7 @@ func (e *Engine) UpdateSettings(ctx context.Context, s core.Settings) (core.Sett
 	if err := e.EvaluateReminders(ctx); err != nil {
 		return s, err
 	}
-	e.hub.Publish(ChangedSettings)
-	e.hub.Publish(ChangedMeters)
+	e.changed(ctx, ChangedSettings)
+	e.changed(ctx, ChangedMeters)
 	return e.store.Settings(ctx)
 }
