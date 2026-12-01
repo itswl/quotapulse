@@ -103,7 +103,7 @@ func (e *Engine) RequestSample(ctx context.Context, id string) error {
 			}
 		}
 	}
-	e.nudge()
+	e.wakeAfter(ctx)
 	return nil
 }
 
@@ -146,8 +146,7 @@ func (e *Engine) sample(ctx context.Context, account core.Account) error {
 		outcome.Samples = result.Samples
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock(ctx)()
 	meters, err := e.store.SaveOutcome(ctx, account.ID, outcome)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -167,7 +166,7 @@ func (e *Engine) sample(ctx context.Context, account core.Account) error {
 			return err
 		}
 	}
-	e.hub.Publish(ChangedMeters)
+	e.changed(ctx, ChangedMeters)
 	return nil
 }
 
@@ -198,7 +197,7 @@ func (e *Engine) judgeAccount(ctx context.Context, account core.Account, s core.
 	}
 	changed, err := e.reconcile(ctx, sub, []string{core.IncidentFailing}, accountConditions(account, openedAt, e.now()), nil, s)
 	if changed {
-		e.hub.Publish(ChangedIncidents)
+		e.changed(ctx, ChangedIncidents)
 	}
 	return err
 }
@@ -235,7 +234,7 @@ func (e *Engine) judgeMeter(ctx context.Context, meter core.Meter, s core.Settin
 	kinds := []string{core.IncidentLevel, core.IncidentBudget, core.IncidentStale}
 	changed, err := e.reconcile(ctx, sub, kinds, conds, currentFacts(meter, readings, s, now), s)
 	if changed {
-		e.hub.Publish(ChangedIncidents)
+		e.changed(ctx, ChangedIncidents)
 	}
 	return err
 }
@@ -335,8 +334,7 @@ func (e *Engine) Ingest(ctx context.Context, pushes []Push) ([]core.Meter, error
 	if err != nil {
 		return nil, err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock(ctx)()
 
 	now := e.now()
 	touched := map[string]core.Meter{}
@@ -404,7 +402,7 @@ func (e *Engine) Ingest(ctx context.Context, pushes []Push) ([]core.Meter, error
 		}
 		meters = append(meters, meter)
 	}
-	e.hub.Publish(ChangedMeters)
+	e.changed(ctx, ChangedMeters)
 	return meters, nil
 }
 
@@ -438,8 +436,7 @@ func (e *Engine) EvaluateStale(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock(ctx)()
 	for _, meter := range meters {
 		if meter.Rules.StaleAfter == nil {
 			continue
@@ -466,8 +463,7 @@ func (e *Engine) EvaluateAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lock(ctx)()
 	for _, account := range accounts {
 		if err := e.judgeAccount(ctx, account, settings); err != nil {
 			return err

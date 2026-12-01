@@ -43,7 +43,7 @@ func scanMeter(row interface{ Scan(...any) error }) (core.Meter, error) {
 }
 
 func (s *Store) queryMeters(ctx context.Context, where string, args ...any) ([]core.Meter, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+meterColumns+" FROM meters "+where+" ORDER BY sort, name", args...)
+	rows, err := s.q(ctx).QueryContext(ctx, "SELECT "+meterColumns+" FROM meters "+where+" ORDER BY sort, name", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -71,18 +71,18 @@ func (s *Store) MetersOf(ctx context.Context, accountID string) ([]core.Meter, e
 
 // Meter loads one meter.
 func (s *Store) Meter(ctx context.Context, id string) (core.Meter, error) {
-	return scanMeter(s.db.QueryRowContext(ctx, "SELECT "+meterColumns+" FROM meters WHERE id = ?", id))
+	return scanMeter(s.q(ctx).QueryRowContext(ctx, "SELECT "+meterColumns+" FROM meters WHERE id = ?", id))
 }
 
 // PushedMeter loads a pushed meter by its key.
 func (s *Store) PushedMeter(ctx context.Context, key string) (core.Meter, error) {
-	return scanMeter(s.db.QueryRowContext(ctx,
+	return scanMeter(s.q(ctx).QueryRowContext(ctx,
 		"SELECT "+meterColumns+" FROM meters WHERE account_id IS NULL AND key = ?", key))
 }
 
 // MeterByKey loads a sampled meter by account and key.
 func (s *Store) MeterByKey(ctx context.Context, accountID, key string) (core.Meter, error) {
-	return scanMeter(s.db.QueryRowContext(ctx,
+	return scanMeter(s.q(ctx).QueryRowContext(ctx,
 		"SELECT "+meterColumns+" FROM meters WHERE account_id = ? AND key = ?", accountID, key))
 }
 
@@ -113,7 +113,7 @@ func (s *Store) CreateMeter(ctx context.Context, m *core.Meter, now time.Time) e
 // UpdateMeter saves what a person can edit: name, kind and unit of a pushed
 // meter, rules, mute, visibility and order. Readings are left alone.
 func (s *Store) UpdateMeter(ctx context.Context, m core.Meter, now time.Time) error {
-	return affected(s.db.ExecContext(ctx, `UPDATE meters SET
+	return affected(s.q(ctx).ExecContext(ctx, `UPDATE meters SET
 		name = ?, renamed = ?, kind = ?, unit = ?, rules = ?, muted_until = ?, hidden = ?, sort = ?, updated_at = ?
 		WHERE id = ?`,
 		m.Name, boolInt(m.Renamed), string(m.Kind), m.Unit, rulesJSON(m.Rules), unixPtr(m.MutedUntil), boolInt(m.Hidden), m.Sort,
@@ -122,7 +122,7 @@ func (s *Store) UpdateMeter(ctx context.Context, m core.Meter, now time.Time) er
 
 // DeleteMeter removes a meter and its history.
 func (s *Store) DeleteMeter(ctx context.Context, id string) error {
-	return affected(s.db.ExecContext(ctx, "DELETE FROM meters WHERE id = ?", id))
+	return affected(s.q(ctx).ExecContext(ctx, "DELETE FROM meters WHERE id = ?", id))
 }
 
 // Record appends a reading to a meter and updates its latest values.
@@ -217,7 +217,7 @@ func (s *Store) Readings(ctx context.Context, meterID string, since time.Time) (
 
 // ReadingsBetween is Readings with an upper bound.
 func (s *Store) ReadingsBetween(ctx context.Context, meterID string, since, until time.Time) ([]core.Reading, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT ts, value, limit_value, resets_at FROM readings
+	rows, err := s.q(ctx).QueryContext(ctx, `SELECT ts, value, limit_value, resets_at FROM readings
 		WHERE meter_id = ?1
 		  AND ts >= COALESCE((SELECT MAX(ts) FROM readings WHERE meter_id = ?1 AND ts < ?2), ?2)
 		  AND ts <= ?3
@@ -245,6 +245,6 @@ func (s *Store) ReadingsBetween(ctx context.Context, meterID string, since, unti
 // ReadingCount is how many rows a meter's history holds.
 func (s *Store) ReadingCount(ctx context.Context, meterID string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM readings WHERE meter_id = ?", meterID).Scan(&n)
+	err := s.q(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM readings WHERE meter_id = ?", meterID).Scan(&n)
 	return n, err
 }
