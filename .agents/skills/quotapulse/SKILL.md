@@ -1,17 +1,20 @@
 ---
 name: quotapulse
 description: >-
-  Ask the user's QuotaPulse server what is running out, what is due and what has
-  been spent, and act on the answer. QuotaPulse is a self-hosted watcher of API
-  balances, plan quotas, spend and dates such as renewals and birthdays. It can
-  add a date (lunar ones too), mark one done, acknowledge an incident or report a
-  reading. Use it when the user asks how much is left on an API account or plan,
-  how long a balance will last, what this month cost, or what is coming up. Use
-  it when they want a renewal or birthday remembered, and before a long or costly
-  job on a metered API, to check that the account can take it. Chinese requests
-  count too: 余额还能用几天, 额度还剩多少, 这个月花了多少, 提醒我续费/生日, 农历生日.
-  It works through a connected QuotaPulse MCP server, or through the HTTP API
-  with QUOTAPULSE_URL and QUOTAPULSE_TOKEN.
+  Work the user's QuotaPulse server beside them: what is running out, what is
+  due and what has been spent; the problems that are yours to handle — take
+  them, deal with them, note what you did, or hand them to the person with a
+  note; and changes to make or to propose. QuotaPulse is a self-hosted watcher
+  of API balances, plan quotas, spend and dates such as renewals and
+  birthdays. Use it when the user asks how much is left on an API account or
+  plan, how long a balance will last, what this month cost, or what is coming
+  up; when they want a renewal or birthday remembered; before a long or costly
+  job on a metered API, to check that the account can take it; and when you
+  are its agent, to work through your inbox. Chinese requests count too:
+  余额还能用几天, 额度还剩多少, 这个月花了多少, 提醒我续费/生日, 农历生日,
+  处理告警, 有什么要我处理的.
+  It works through a connected QuotaPulse MCP server, or over HTTP with
+  QUOTAPULSE_URL and QUOTAPULSE_TOKEN.
 ---
 
 # QuotaPulse
@@ -28,29 +31,36 @@ QuotaPulse watches two kinds of things for one person:
 - **Dates** are things that come due, such as renewals, birthdays, anniversaries
   and expiries. They can be on the solar or the lunar calendar.
 
-Anything wrong, or a date that is near, becomes an **incident**. Incidents are
-the only thing the user is ever notified about.
+Anything wrong, or a date that is near, becomes an **incident** — a problem.
+Incidents are the only thing the person is ever notified about.
+
+You work beside the person. Every change you make is written to a log they
+read, with your name and your reason. A problem can be yours, theirs or
+nobody's, and you can hand one to them. Some changes you may only ask for:
+they wait for the person to approve.
 
 ## Connect
 
-1. **MCP.** If the tools `attention`, `list_meters` and the rest are available,
-   use them. The server is usually named `quotapulse`. It offers only the tools
-   the token's scopes allow. If `add_date` is missing, the token lacks `act`. Say
-   so; do not try another way around it.
+1. **MCP.** If the tools `whoami`, `attention` and the rest are available, use
+   them. The server is usually named `quotapulse`. It offers only what your
+   key allows, directly or by proposal.
 2. **HTTP.** If there are no tools but `QUOTAPULSE_URL` and `QUOTAPULSE_TOKEN`
-   are set, use the API as described in [references/http.md](references/http.md).
+   are set, call the same operations over HTTP: `POST
+   $QUOTAPULSE_URL/api/v1/ops/{name}` with the tool's input as the JSON body.
+   See [references/http.md](references/http.md). The `quotapulse` binary does the
+   same from a shell: `quotapulse call whoami`.
 3. **Neither.** Tell the user how to connect:
-   1. Create a token in the dashboard under **Settings → Tokens**. Pick its
-      scopes:
+   1. In the dashboard, under **Settings → Agents**, add an agent. For each
+      kind of thing, choose whether it may do it, may only ask first, or not:
 
       | Scope | Lets the agent |
       | --- | --- |
-      | `read` | Ask anything: what needs attention, meters and headroom, dates, spend, incidents, accounts, the notification log, settings, providers |
-      | `act` | Add, change, snooze and complete dates; acknowledge incidents; mute meters; ask for a fresh reading |
+      | `read` | Ask anything: what needs attention, meters and headroom, dates, spend, problems and their timelines, the log, accounts, settings, providers |
+      | `act` | Take, acknowledge, note and hand over problems; add, change, snooze and complete dates; mute meters; ask for a fresh reading |
       | `ingest` | Report readings |
-      | `admin` | Everything the dashboard can do: accounts, meters' rules, channels, tokens, settings, export and backup |
+      | `admin` | Everything the dashboard can do: accounts, meters' rules, channels, agents, settings, export and backup |
 
-   2. Add the server to the agent's MCP config:
+   2. The key is shown once, with an MCP configuration to paste:
 
       ```json
       {"mcpServers": {"quotapulse": {"type": "http", "url": "https://<their server>/mcp",
@@ -59,37 +69,49 @@ the only thing the user is ever notified about.
 
       Or export the two variables instead.
 
-A token is a credential. Never print it, repeat it back, or write it into a file
+A key is a credential. Never print it, repeat it back, or write it into a file
 that is committed anywhere.
 
-An `admin` token lets an agent do everything the dashboard can — accounts,
-channels, tokens, settings. These are the tools most likely to do harm by
-accident, so the rule is the same as for everything here: do what was asked,
-by name, and say what it will change before you call it. Never print a token or
-a credential, and never store one anywhere.
+## Start: who you are here
+
+Call `whoami` once. It says:
+
+- `grants.direct`: what you may do. `grants.by_proposal`: what you may only ask
+  for — calling such a tool makes a proposal instead of the change.
+- `responder`: whether you **answer first**. If so, new problems are assigned to
+  you and the person's channels wait `hold_minutes` for you.
+- `open_work`: how many problems are yours. `language`: the person's language —
+  speak it to them.
+
+Then `inbox` for what is yours, or `attention` for the state of things.
 
 ## What needs attention
 
-Call `attention` first. It returns:
+`attention` returns:
 
-- `status`: the worst open incident, `ok`, `warning` or `critical`.
-- `open`: each open incident, with a `headline` written for a person. Quote or
-  paraphrase the headline rather than recomputing it.
-- `upcoming`: dates inside the user's look-ahead window. `days: 0` means today.
+- `status`: the worst open problem, `ok`, `warning` or `critical`.
+- `open`: each open problem, with a `headline` written for a person, and its
+  `assignee` when someone has it. Quote or paraphrase the headline rather than
+  recomputing it.
+- `upcoming`: dates inside the look-ahead window. `days: 0` means today.
 - `notifications_muted`: true while notifications are recorded but not sent.
 
-When the question is why nobody was told, the answer is in `list_deliveries`:
-whether the message went, and what the channel said when it did not.
+`inbox` is what is yours: `assigned` problems, oldest first; as the first
+responder, `unassigned` ones you may take; and your `proposals`, waiting or
+decided this week. It ends with `next`, what to do now.
 
-For detail, use `list_meters`, then `get_meter` for a single meter (its rules,
-open incidents and spend per day). `list_meters` matches `query` against any
-part of a meter's name, account or provider. `get_meter` needs the meter's `id`,
-or its whole `name` as `list_meters` gave it (case does not matter). An account
-with several meters names each one "account · meter".
+When the question is why nobody was told, the answer is in `list_deliveries`,
+and in a problem's timeline (`get_incident`): whether the message went, was
+held for the agent answering first, or what the channel said when it failed.
 
-The MCP tools answer in English, unless the client's endpoint asks for Chinese
-(`?lang=zh` on the MCP URL). Speak the user's language when you relay the
-answer.
+For detail, use `list_meters`, then `get_meter` for one meter (its rules, open
+problems and spend per day). `list_meters` matches `query` against any part of
+a meter's name, account or provider. `get_meter` needs the meter's `id`, or its
+whole `name` as `list_meters` gave it (case does not matter). An account with
+several meters names each one "account · meter".
+
+The tools answer in English unless the endpoint asks for Chinese (`?lang=zh`
+on the MCP URL). Speak the person's language when you relay an answer.
 
 ### Read a meter honestly
 
@@ -117,7 +139,7 @@ answer.
   `month_spend` is what was spent this calendar month. A counter cannot run out,
   so its `headroom` is always `unknown`. What can go wrong is going over a monthly
   budget (`rules.budget` in `get_meter`), and that shows up as a `budget`
-  incident.
+  problem.
 - **Time.** Times are RFC 3339 in UTC. Dates are `YYYY-MM-DD` in the user's time
   zone, which every result gives in `timezone`. Tell the user times in that zone.
 
@@ -140,20 +162,79 @@ and a large job brings that closer.
 
 An account that has never been read has no meters, so the query finds nothing.
 Before concluding the account is not watched, look in `attention` for a
-`failing` incident about it. Its headline names the account and the detail says
+`failing` problem about it. Its headline names the account and the detail says
 why it cannot be read.
+
+## Work a problem
+
+When a problem is yours — in your inbox, or because you took it:
+
+1. **Look.** `get_incident` gives its headline, its timeline (who took it, what
+   was noted, what was sent and to whom), the meter or date it is about, and
+   `can`: the operations you may use on it now.
+2. **Find out.** `get_meter` for spend per day and top-ups, `sample_now` for a
+   fresh reading, `list_deliveries` for what was sent. Use your own tools too —
+   a platform's billing page, the user's logs — whatever you have.
+3. **Act** if you can: the right fix is usually outside QuotaPulse (a top-up, a
+   new key, pausing a runaway job). Inside it: `snooze_date`, `complete_date`,
+   `mute_meter`, a rule change (often a proposal).
+4. **Close the loop:**
+   - Dealt with, or being dealt with? `acknowledge` it, with a `reason` saying
+     what was done. It stays open until its cause is gone, and stops repeating.
+     Never acknowledge to tidy a list: the person reads your reason.
+   - Found something the next one should know? `note_incident`.
+   - Cannot, or should not, finish it alone — a payment, a decision, a key only
+     the person can make? `hand_over`, with a `note` that says what you found,
+     what you tried and what they must do. They are told at once, your note
+     first.
+   - `take_incident` makes a problem yours; `assign_incident` gives one to the
+     person, another agent, or nobody.
+
+**As the first responder** you get new operational problems first, and the
+person's messages wait `hold_minutes` for you. If you acknowledge in time,
+nobody is woken: the person reads what you did in the log. If you hand it over,
+they hear now, with your note. If you do nothing, they hear when the wait is
+over. Critical problems reach the person at once anyway — still work them.
+Date reminders are the person's own; you do not answer for them.
+
+**Waiting for work.** Do not poll in a tight loop. `changes` with `wait` (up to
+50 seconds) sleeps until something happens and answers what did: problems
+opening, escalating and resolving, what others did, decisions on your
+proposals. Without `after` it reads on from where your last call left off, so
+you never see an entry twice. A channel that wakes you — a webhook of yours,
+set up by the person — is told at once when a problem opens or is given to you.
 
 ## Change things
 
-Do these when the user asks. Repeat back what was done. Where a request is
-ambiguous, check first. A tool that takes a meter, an account, a date, a channel
-or a token accepts its `id`, or its name when exactly one has that name.
+Do what the user asks, or what your work needs. Repeat back what was done.
+Where a request is ambiguous, check first. A tool that takes a meter, an
+account, a date, a channel or an agent accepts its `id`, or its name when
+exactly one has that name.
+
+Every change takes:
+
+- `reason`: why, in a sentence. It is written to the log with your name; the
+  person reads it. Always give one.
+- `dry_run: true` (where offered): rehearse. The change runs for real, is
+  undone, and you get what it would change field by field, and the problems it
+  would open or resolve. Use it before any change whose effect you are unsure
+  of — new rules on a meter above all.
+
+**Proposals.** A tool you may only propose says so in its description. Calling
+it does not make the change: it makes a proposal, rehearsed, that waits for the
+person in the dashboard and in their notifications, and answers
+`"proposed": true`. Its outcome — `proposal.approved`, `proposal.rejected` with
+their note, or `proposal.failed` with why — arrives in `changes` and in your
+`inbox`. Approved, it is carried out as your change. When you may make a change
+but think the person should decide, use `propose` with the operation's name and
+input. `withdraw_proposal` takes one back. Never ask again for what was
+rejected without something new to say.
 
 ### With `act`
 
 - **Dates.** The rules are in [references/dates.md](references/dates.md).
-  1. Search first with `list_dates` and a `query`. If a date with that title
-     already exists, ask before adding another.
+  1. Search first with `list_dates` and a `query`. A date with the same title and
+     rule as one that exists is refused as a duplicate.
   2. Unsure where a rule lands? `preview_date` (needs only `read`) takes the same
      fields as `add_date` and answers without saving anything.
   3. `add_date`. After adding, read back where it landed: `next`, `days` and
@@ -170,10 +251,6 @@ or a token accepts its `id`, or its name when exactly one has that name.
   **`reopen_date`** takes the mark back.
 - **`snooze_date`** holds a date's reminders until a day (`until`, `YYYY-MM-DD`);
   the date still shows as upcoming. **`unsnooze_date`** wakes it.
-- **`acknowledge`** stops an open incident from repeating its notification. It
-  stays open until its cause is gone. Acknowledge only when the user says they
-  have seen it or are handling it, never to tidy the list. It fixes nothing.
-  **`unacknowledge`** takes it back.
 - **`mute_meter`** holds back a meter's notifications until a moment (`until`,
   RFC 3339); **`unmute_meter`** lifts it.
 - **`sample_now`** reads one account, or every account, now.
@@ -193,11 +270,11 @@ or a token accepts its `id`, or its name when exactly one has that name.
     `/api/v1/ingest` from cron (see [references/http.md](references/http.md)),
     rather than reporting it by hand once.
 
-### With `admin`
+### With `admin`, or by proposal
 
 Everything else the dashboard can do. Each of these carries a secret, changes
-what everyone is told, or can lock somebody out, so do one only when the user
-asks for it by name, and say what it will change before you call it.
+what everyone is told, or can lock somebody out: do one only when it was asked
+for, or propose it and let the person decide.
 
 - **Accounts.** `list_accounts` (needs only `read`) shows them with the
   credential masked. `test_account` tries a credential without saving it: use
@@ -207,19 +284,22 @@ asks for it by name, and say what it will change before you call it.
 - **Meters.** `update_meter` renames a meter, hides it (`hidden`), sorts it,
   corrects the unit of a meter reported from outside, or replaces its `rules` as
   a whole (a rule left out goes back to the default; `0` turns one off).
-  `delete_meter` removes a meter and its history.
+  Rehearse rules with `dry_run` first. `delete_meter` removes a meter and its
+  history.
 - **Notifications.** `list_deliveries` (needs only `read`) is the log of what
-  was sent and what failed: look there when someone was not told.
-  `retry_delivery` queues a failed message again; `send_digest` sends the digest
-  now. Channels: `list_channel_types` (needs only `read`), `list_channels`,
-  `add_channel`, `update_channel`, `delete_channel` and `test_channel`, which
-  sends a test message and answers with the platform's refusal when it has one.
+  was sent and what failed. `retry_delivery` queues a failed message again;
+  `send_digest` sends the digest now. Channels: `list_channel_types` (needs
+  only `read`), `list_channels`, `add_channel`, `update_channel`,
+  `delete_channel` and `test_channel`, which sends a test message and answers
+  with the platform's refusal when it has one. A channel with `agent` set wakes
+  that agent instead of telling people.
+- **Agents.** `list_agents` (needs only `read`) shows who else is here and what
+  each may do — useful before `assign_incident`. With admin: `add_agent`,
+  `update_agent`, `rotate_agent_key`, `remove_agent`. A new key is in the
+  answer once: hand it to the user, and store it nowhere.
 - **Settings.** `get_settings` (needs only `read`), and `update_settings`, which
-  takes only what should change. `fx`, `quiet` and `digest` are replaced as a
-  whole when sent.
-- **Tokens.** `list_tokens`, `create_token` and `revoke_token`. The answer of
-  `create_token` carries the token itself once: hand it to the user, and store
-  it nowhere.
+  takes only what should change — including `responder` and `hold_minutes`.
+  `fx`, `quiet` and `digest` are replaced as a whole when sent.
 - **Providers.** `list_providers` (needs only `read`), `save_provider` for a
   definition of the user's own, and `delete_provider`.
 - **System.** `get_system` (the version and what the background loops last
@@ -227,16 +307,35 @@ asks for it by name, and say what it will change before you call it.
   credentials in the clear only when exported with `secrets: true`; an import
   never overwrites what already exists.
 
+Deciding on a proposal — `approve_proposal`, `reject_proposal` — is the
+person's alone. No agent is offered them.
+
+## The log
+
+`list_activity` is everything anyone did, newest first: the person, the agents,
+QuotaPulse itself — who, what, why, and what changed field by field. Filter by
+`actor` (`person`, `agents`, `system`, or an agent's name), by `types`
+(`incident.`, `proposal.`, `date.`), by `incident` or by subject; page back with
+`before`. Read it before you redo something: another agent, or the person, may
+already have.
+
 ## When something fails
 
-- **A tool error with a sentence**, such as "day must be between 1 and 30": the
-  input was wrong. Fix it and call again.
-- **`unknown tool`**: the token lacks the scope that offers it (see Connect).
-  Say which scope is missing; do not try another way around it.
-- **A name matches several things**, as in "2 meters match …; use the id": list
-  them and use the `id`.
-- **HTTP 400 `invalid`**: the body was refused, and `message` says why. A
-  misspelt field name is refused too; it is not silently ignored.
-- **HTTP 401**: the token is wrong, expired or revoked.
-- **HTTP 403 `forbidden`**: the token lacks a scope, and the message names it.
-  Tell the user. Do not retry.
+Every refusal has a `code`, a `message` for a person, and often a `hint` saying
+what to do instead.
+
+- **`invalid`**: the input was wrong — "day must be between 1 and 31", or an
+  unknown field, which is refused rather than ignored. Fix it and call again.
+- **`not_found`**: no such thing; the hint says where to find ids.
+- **`ambiguous`**: a name matches several things. The refusal lists them as
+  `matches`, each with its `id`: use the id.
+- **`conflict`**: it already exists — a date with the same title and rule —
+  or an idempotency key was reused for another operation.
+- **`forbidden`**: you lack the scope, which `scope` names, or the operation is
+  the person's (deciding on proposals). Tell the user; do not try another way
+  around it.
+- **`not_rehearsable`**: the change reaches outside QuotaPulse — a provider, a
+  channel, a file — so it cannot be run as a dry run.
+- **`unknown_operation`**: no such tool; the hint names the closest ones.
+- Over HTTP: 401 means the key is wrong, expired, revoked, or the agent is
+  switched off.

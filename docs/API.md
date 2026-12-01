@@ -1,15 +1,47 @@
 # HTTP API
 
 Everything the dashboard does, it does through this API. All of it is under
-`/api/v1`, speaks JSON, and can be used with a token from a script.
+`/api/v1`, speaks JSON, and can be used with an agent's key from a script.
 
-- [Conventions](#conventions) · [Authentication](#authentication)
+For agents and scripts, the simplest way in is [the operations
+endpoint](#operations): every operation by name, with the same input as its MCP
+tool. The routes after it are the dashboard's, in the dashboard's shapes; each
+change they make runs under the operation it is named after, so it is checked,
+carried out and logged the same way.
+
+- [Operations](#operations) · [Conventions](#conventions) · [Authentication](#authentication)
 - [Overview and live updates](#overview-and-live-updates)
 - [Meters and accounts](#meters-and-accounts) · [Pushing readings](#pushing-readings)
 - [Dates](#dates) · [Incidents and notifications](#incidents-and-notifications) · [Spend](#spend)
-- [Channels, providers, tokens, settings](#channels-providers-tokens-settings)
+- [Channels, providers, agents, settings](#channels-providers-agents-settings)
 - [Export, import, system](#export-import-system)
 - [Probes and metrics](#probes-and-metrics) · [Webhook payload](#webhook-payload) · [MCP](#mcp)
+
+## Operations
+
+| | |
+| --- | --- |
+| `GET /api/v1/ops` | What the caller may call: each operation's `name`, `title`, `summary`, `group`, `scope`, `effect` (`read`, `change`, `destroy`), `idempotent`, `rehearsable`, `event` (the log entry it writes), `input` and `output` as JSON Schema, and `grant`: `direct`, or `proposal` when the caller may only ask for it. `?all=1` lists every operation, with an empty `grant` for what is out of reach. `you` is the caller |
+| `GET /api/v1/ops/{name}` | One operation |
+| `POST /api/v1/ops/{name}` | Call it. The body is its input; the answer is its own, as it is |
+
+The full list is [operations.md](operations.md). The header
+`X-QuotaPulse-Outcome` says how a call came out: `done`; `rehearsed` when the
+input carried `"dry_run": true` (the answer then says what would change, field
+by field, and what it would set off); or `proposed`, with status **202**, when
+the caller may only ask for the change and it now waits for the person.
+Every change takes `reason`, written to the log. Send `Idempotency-Key` with a
+change and a repeat within a day gets the first answer.
+
+A refusal carries more than the code and message below: `hint` says what to
+do instead, `scope` names a missing scope, and `matches` lists the candidates
+when a name was ambiguous (`ambiguous`, 409). An unknown operation is
+`unknown_operation` (404), with the nearest names in the hint.
+
+```bash
+curl -X POST https://pulse.example/api/v1/ops/list_meters \
+  -H "Authorization: Bearer qp_…" -d '{"query": "deepseek"}'
+```
 
 ## Conventions
 
@@ -38,20 +70,25 @@ Everything the dashboard does, it does through this API. All of it is under
 
 Two ways in:
 
-**A token** — for scripts and agents. Create one under Settings → Tokens, then
+**An agent's key** — for agents and scripts. Add an agent under
+Settings → Agents, then
 
 ```bash
 curl -H "Authorization: Bearer qp_…" https://pulse.example/api/v1/overview
 ```
 
-A token has scopes; each endpoint below names the one it needs.
+An agent has grants: scopes it holds directly, and scopes it holds by
+proposal only (see [agents.md](agents.md)). Each route below names the scope it
+needs directly; a change the agent may only propose is refused on the
+dashboard's routes, with a hint to call the operation instead, where it
+becomes a proposal.
 
 | Scope | Allows |
 | --- | --- |
-| `read` | Reading everything except credentials, channels and tokens |
-| `act` | Acknowledging incidents, asking for a sample, muting a meter, adding, changing and completing dates |
+| `read` | Reading everything except credentials and channels: meters, dates, problems and their timelines, the log, agents |
+| `act` | Problems — taking, acknowledging, noting, handing over, giving; asking for a sample, muting a meter, adding, changing and completing dates |
 | `ingest` | Pushing readings |
-| `admin` | Everything, including accounts, channels, tokens and settings |
+| `admin` | Everything, including accounts, channels, agents and settings |
 
 **The dashboard's session** — `POST /api/v1/session` with `{"password": "…"}` sets
 an HttpOnly cookie that carries every scope. Requests that change something must
@@ -250,7 +287,15 @@ An incident (`IncidentView`): `id`, `kind`, `reason`, `severity` (`info`, `warni
 `critical`), `state` (`open`, `resolved`), `subject_type` / `subject_id`, `title`
 (the subject's name), `headline` and `detail` (the story in words), `facts` (the
 numbers behind it), `path` (where on the dashboard to look), `opened_at`,
-`resolved_at`, `acked_at`, `notified_at`, `notify_count`, and `data` (the raw facts).
+`resolved_at`, `acked_at`, `notified_at`, `notify_count`, `data` (the raw facts),
+`assignee` (who owns it: `{kind, id, name}` for the person or an agent, or null),
+`assigned_at`, and `acked_by`. In the overview's `attention`, an incident also
+carries `word`: the latest thing anyone said about it — `{by, type, note, at}`.
+
+An incident has its own page at `/incidents/{id}`; its timeline, owner and
+what can be done about it are the operation `get_incident`. Taking, giving,
+noting and handing over are operations too (`take_incident`,
+`assign_incident`, `note_incident`, `hand_over`).
 
 | Kind | About | Reasons |
 | --- | --- | --- |
@@ -260,13 +305,14 @@ numbers behind it), `path` (where on the dashboard to look), `opened_at`,
 | `failing` | an account that cannot be read | |
 | `due` | a date inside its lead window | |
 | `delivery` | a channel that keeps failing | |
+| `approval` | an agent's proposal, waiting for the person (`subject_type` `proposal`) | |
 
 | | Scope | |
 | --- | --- | --- |
 | `GET /api/v1/incidents` | `read` | Newest first. `state`, `subject_type`, `subject_id`, `limit` (≤ 500), `before` (an RFC 3339 time, to page back) |
-| `POST /api/v1/incidents/{id}/ack` | `act` | Acknowledge: it stays open until its cause is gone, and stops repeating. Answers with the incident |
+| `POST /api/v1/incidents/{id}/ack` | `act` | Acknowledge: it stays open until its cause is gone, and stops repeating; a message held back for the agent answering first is dropped. Answers with the incident |
 | `DELETE /api/v1/incidents/{id}/ack` | `act` | Take the acknowledgement back |
-| `GET /api/v1/deliveries` | `read` | The notification log, newest first. `incident`, `channel`, `limit`, `before` (a delivery id). `status`: `pending`, `sent`, `failed`, `dropped` |
+| `GET /api/v1/deliveries` | `read` | The notification log, newest first. `incident`, `channel`, `limit`, `before` (a delivery id). `status`: `pending`, `sent`, `failed`, `dropped`; `held_for` names the agent a message to people waits for |
 | `POST /api/v1/deliveries/{id}/retry` | `admin` | Queue a failed delivery again |
 | `POST /api/v1/digest` | `admin` | Send the digest now |
 
@@ -278,7 +324,7 @@ renewals that fall in the month), `rows` per meter, `renewals`, `daily` totals, 
 `history` of the last six months, and `unconverted` — currencies with no exchange
 rate, which are listed but never added in. Quotas are not money and do not appear.
 
-## Channels, providers, tokens, settings
+## Channels, providers, agents, settings
 
 | | Scope | |
 | --- | --- | --- |
@@ -291,14 +337,22 @@ rate, which are listed but never added in. Quotas are not money and do not appea
 | `GET /api/v1/providers` | `read` | The built-in catalog and your own definitions |
 | `PUT /api/v1/providers/{id}` | `admin` | Save a definition — see [providers.md](providers.md) |
 | `DELETE /api/v1/providers/{id}` | `admin` | Only when no account uses it |
-| `GET /api/v1/tokens` | `admin` | Never includes a token itself |
-| `POST /api/v1/tokens` | `admin` | `{name, scopes, expires_at?}` → the token, in `token`, this once |
-| `DELETE /api/v1/tokens/{id}` | `admin` | Revoke |
+| `GET /api/v1/tokens` | `admin` | The 1.x shape of the agents: `{id, name, prefix, scopes, expires_at, last_used_at, created_at}`. Never a key |
+| `POST /api/v1/tokens` | `admin` | `{name, scopes, expires_at?}` → a new agent — an integration when its only scope is `ingest` — with its key in `token`, this once |
+| `DELETE /api/v1/tokens/{id}` | `admin` | Remove the agent |
+
+The token routes keep 1.x scripts working. Agents themselves — their kind,
+description, grants by proposal, being switched off, a new key — are managed
+through the operations `list_agents`, `add_agent`, `update_agent`,
+`rotate_agent_key` and `remove_agent`.
 | `GET /api/v1/settings` | `read` | |
 | `PATCH /api/v1/settings` | `admin` | Partial, except `fx`, which is replaced whole when sent |
 
 Channel `topics` are `meters`, `dates`, `system` and `digest`; `min_severity` is the
-least severe incident the channel wants. Types: `feishu`, `dingtalk`, `wecom`,
+least severe incident the channel wants. `agent_id` makes a channel an agent's:
+how that agent is woken. It hears at once, through quiet hours and through the
+hold for the agent answering first, and is told when an incident is assigned to
+its agent; empty for a channel people read. Types: `feishu`, `dingtalk`, `wecom`,
 `slack`, `telegram`, `ntfy`, `bark`, `webhook` — and `webpush`, a browser that
 asked for notifications.
 
@@ -335,6 +389,7 @@ subscription back out.
 | `retention_days` | `730` | How long readings and closed incidents are kept |
 | `upcoming_days` | `60` | How far ahead the overview looks for dates |
 | `public_url` | `""` | Where the dashboard is reachable; notifications link to it. While empty, it is learned from the first browser that signs in at an address other than `localhost` |
+| `responder` | `{agent: "", hold_minutes: 15}` | The agent that answers first, by id, and how many minutes (1–240) the person's channels wait for it. It must be an agent with the `act` scope, switched on. See [agents.md](agents.md#answering-first) |
 
 ## Export, import, system
 
@@ -351,7 +406,7 @@ subscription back out.
 | --- | --- |
 | `GET /healthz` | 200 while the process is up |
 | `GET /readyz` | 200 while the database answers and the background loops are turning; 503 otherwise. This is what the container's health check asks |
-| `GET /metrics` | Prometheus text format; needs a token with `read` |
+| `GET /metrics` | Prometheus text format; needs a key with `read` |
 
 ```yaml
 scrape_configs:
@@ -387,31 +442,36 @@ time, never renamed or removed.
 }
 ```
 
-`event` is `opened`, `escalated`, `reminder`, `resolved`, `digest` or `test`. With a
-signing secret set on the channel, each request carries
-`X-QuotaPulse-Signature: sha256=<hex HMAC-SHA256 of the body>`.
+`event` is `opened`, `escalated`, `reminder`, `resolved`, `digest` or `test` — and
+`handoff` when an agent hands an incident to the person, `assigned` when an
+incident is given to the agent whose channel this is. `subject.assignee` is who
+owns the incident (`{kind, id, name}`), and `subject.note` what was said with a
+hand-over or an assignment: an agent woken by the webhook checks the assignee
+to know whether the work is its own. With a signing secret set on the channel,
+each request carries `X-QuotaPulse-Signature: sha256=<hex HMAC-SHA256 of the body>`.
 
 ## MCP
 
 `/mcp` speaks the Model Context Protocol over streamable HTTP, for AI agents. It
-accepts API tokens only and offers the tools the token's scopes allow — everything
-the dashboard can do, shaped for reading by a model:
-
-| Scope | Tools |
-| --- | --- |
-| `read` | `attention`, `list_meters`, `get_meter`, `list_dates`, `get_spend`, `list_activity`, `list_accounts`, `list_deliveries`, `get_settings`, `preview_date`, `list_channel_types`, `list_providers` |
-| `act` | `add_date`, `update_date`, `complete_date`, `reopen_date`, `snooze_date`, `unsnooze_date`, `delete_date`, `acknowledge`, `unacknowledge`, `mute_meter`, `unmute_meter`, `sample_now` |
-| `ingest` | `record_reading`, `record_readings` |
-| `admin` | `add_account`, `update_account`, `delete_account`, `test_account`, `update_meter`, `delete_meter`, `list_channels`, `add_channel`, `update_channel`, `delete_channel`, `test_channel`, `send_digest`, `retry_delivery`, `update_settings`, `list_tokens`, `create_token`, `revoke_token`, `save_provider`, `delete_provider`, `get_system`, `backup_now`, `export_bundle`, `import_bundle` — and, since `admin` carries every scope, all of the tools above |
+accepts agents' keys only. Every [operation](operations.md) the agent may call is
+a tool there, with the same name, input and description — the same catalog as
+`/api/v1/ops`. A tool the agent may only propose says so in its description,
+and calling it makes a proposal. Deciding on a proposal is the person's: no
+agent is offered `approve_proposal` or `reject_proposal`.
 
 ```json
 {"mcpServers": {"quotapulse": {"type": "http", "url": "https://pulse.example/mcp", "headers": {"Authorization": "Bearer qp_…"}}}}
 ```
 
-An agent should call `attention` first, and `list_meters` before starting work that
-will lean on an account: each meter carries a one-word `headroom` — `ok`, `low`,
-`exhausted` or `unknown`.
+An agent should call `whoami` first, then `inbox` for what is its own or
+`attention` for the state of things, and `list_meters` before work that will
+lean on an account: each meter carries a one-word `headroom` — `ok`, `low`,
+`exhausted` or `unknown`. `changes` with `wait` sleeps until something happens.
 
+- **Changes.** Every change takes `reason`, written to the log; one that only
+  touches QuotaPulse's data takes `dry_run` to rehearse it. A refusal is a tool
+  error whose text says what went wrong, what to do instead, and the
+  candidates when a name was ambiguous.
 - **The skill.** When to call the tools, and how to read the answers, is written
   down in a skill, which the server serves itself. A client that speaks the MCP
   Skills extension (`io.modelcontextprotocol/skills`) is offered one skill,
@@ -422,10 +482,10 @@ will lean on an account: each meter carries a one-word `headroom` — `ok`, `low
   repository, so an agent working in the checkout reads them from disk.
 
 - **By id or by name.** A tool that takes a meter, an account, a date, a channel
-  or a token accepts its `id`, or its name when exactly one has that name.
+  or an agent accepts its `id`, or its name when exactly one has that name.
 - **Deleting is marked.** A tool that removes something for good — `delete_date`,
   `delete_meter`, `delete_account`, `delete_channel`, `delete_provider`,
-  `revoke_token` — carries the MCP `destructive` annotation, so a client can ask
+  `remove_agent` — carries the MCP `destructive` annotation, so a client can ask
   first. To silence something for a while, disable it, mute it or snooze it
   instead.
 - **Rules are replaced as a whole.** `update_meter` takes a meter's `rules` the
@@ -433,8 +493,9 @@ will lean on an account: each meter carries a one-word `headroom` — `ok`, `low
   one off. `update_settings` is a partial update, except `fx`, `quiet` and
   `digest`, which are replaced whole when sent.
 - **Secrets.** Credentials and channel settings are shown masked, as in the
-  dashboard. `create_token` returns the token itself once; `export_bundle`
-  carries credentials in the clear only when asked (`secrets: true`).
+  dashboard, and so is a proposal's input. `add_agent` and `rotate_agent_key`
+  return the key itself once; `export_bundle` carries credentials in the clear
+  only when asked (`secrets: true`).
 - **Language.** A request may name its language as the API's requests do, with
   `?lang=zh` or an `X-QuotaPulse-Lang` header. What the tools then say in words —
   headlines, summaries, a rule in words — is written in it; a request that asks

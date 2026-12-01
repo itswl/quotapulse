@@ -12,8 +12,9 @@
 - **会到期的** —— 续费、到期日、生日，公历农历都行。
 
 情况有变化时它才说话：余额照这个速度要见底了、情况变糟了、恢复了、日子快到了。
-而不是每天早上重复一遍。一个二进制、一个 SQLite 文件、一个看板，外加一个 MCP
-端点，让你的 Agent 也能来问。
+而不是每天早上重复一遍。一个二进制、一个 SQLite 文件、一个看板——还有在你旁边干活
+的智能体：看板里你能做的，智能体都能通过 MCP 做，自己做或者先问你，做了什么、
+为什么做，都会记下来。
 
 [English](README.md)
 
@@ -47,8 +48,11 @@
 普通 Webhook，或者浏览器本身。每个渠道可以选主题、选严重级别。投递走发件箱并自动
 重试；一个渠道连续失败，会通过其他渠道告诉你。
 
-**Agent 可以来问，也可以来做。** `/mcp` 让 AI Agent 在开始一个大任务之前，用一把限定权限的
-令牌问清楚"现在有什么需要关注"和"这个账户还有余量吗"；同一把令牌也把面板能做的事都交给它。
+**智能体在你旁边干活。** 它能在长任务开跑前查余量、帮你记着续费日，还能自己接手
+日常的问题：先行处理，能解决的解决掉并说明做了什么，剩下的附上留言转交给你——只有
+这时才会吵醒你。每个智能体能做什么由你决定：可以直接做、先问你、或者不行。它请你
+批准的变更会出现在「此刻」页上，事先演练过，逐项列出会改什么；谁做了什么、为什么，
+都在记录里。详见 [docs/agents.md](docs/agents.md)。
 
 **什么都可以上报。** 平台没有接口？把数字推过来就行：`POST /api/v1/ingest`。
 上报的额度享有同样的预测和规则。
@@ -116,10 +120,11 @@ docker compose up -d
 写代码 —— 在看板里完成，还能用你自己的 Key 当场测试。详见
 [docs/providers.md](docs/providers.md)，那里也写明了每个内置定义是怎么验证的。
 
-## 给 Agent 用
+## 给智能体用
 
-在 **设置 → 访问令牌** 里创建一个令牌（只是查询的话 `read` 就够；想让 Agent 能
-修改日期、确认事件，再加上 `act`；上报读数用 `ingest`；其余全部用 `admin`），然后把 MCP 客户端指向 `/mcp`：
+在 **设置 → 智能体** 里添加一个智能体，并决定它能做什么：`read` 用来查询，`act` 处理
+问题和日期，`ingest` 上报读数，`admin` 其余一切——每一项都可以选「可以」「先问我」或
+「不行」。密钥只显示一次，同时给出可以直接贴进 MCP 客户端的配置：
 
 ```json
 {"mcpServers": {"quotapulse": {"type": "http", "url": "https://pulse.example/mcp",
@@ -128,19 +133,26 @@ docker compose up -d
 
 | | |
 | --- | --- |
-| `attention` | 现在有什么没解决、接下来有什么日子。从这里开始 |
-| `list_meters`、`get_meter` | 每个额度的预测，以及一个词的余量判断 `headroom`：`ok`、`low`、`exhausted`、`unknown` |
-| `list_dates`、`get_spend`、`list_activity` | 日期、某个月的花费、事件历史 |
-| `add_date`、`complete_date`、`acknowledge`、`sample_now` | 需要 `act` 权限 |
-| `record_reading` | 需要 `ingest` 权限 |
+| `whoami`、`inbox` | 它能做什么、是否先行处理；哪些事归它处理 |
+| `attention`、`list_meters` | 现在有什么问题、接下来有什么；每个额度一个词的余量判断 `headroom`：`ok`、`low`、`exhausted`、`unknown` |
+| `get_incident`、`acknowledge`、`note_incident`、`hand_over` | 处理一个问题：看经过、说明做了什么、附上留言转交给你 |
+| `changes` | 自它上次查看以来发生了什么——长轮询，有新情况才醒 |
+| `add_date`、`update_meter`、… | 每次变更都要写 `reason` 进记录，大多数还能用 `dry_run` 先演练 |
 
-工具只说明自己返回什么。什么时候该调用、怎么如实解读结果，写在一个 skill 里：
-[`.agents/skills/quotapulse`](.agents/skills/quotapulse/SKILL.md)。比如，剩余天数
-只是预测，额度也不是钱。它还会在跑大任务前先查账户余量，并把“妈妈的农历生日”
-转成正确的规则。支持 **Skills 扩展** 的 MCP 客户端连接 `/mcp` 就能拿到它（名为
-`quotapulse` 的 skill），什么都不用装；其他客户端也能把这些文件当作资源读取，
-地址在 `skill://quotapulse/` 下。想在别处使用，用 `npx skills add itswl/quotapulse`
-安装，或者把这个目录复制到你的 Agent 的 skills 目录里。
+这只是[六十来个操作](docs/operations.md)中的几个——看板能做的一切。同样的操作也能
+通过 HTTP 调用：`POST /api/v1/ops/{name}`；在命令行里：`quotapulse call whoami`。
+
+让一个智能体**先行处理**，新问题就会先交给它：你的渠道会等几分钟，它处理掉了，就
+不会吵醒你。严重的问题无论如何都第一时间送到你手上。完整的模型见
+[docs/agents.md](docs/agents.md)。
+
+工具只说明自己返回什么。怎么用好 QuotaPulse——如实解读剩余天数、跑大任务前先查
+账户余量、把「妈妈的农历生日」转成正确的规则、处理并转交问题——写在一个 skill 里：
+[`.agents/skills/quotapulse`](.agents/skills/quotapulse/SKILL.md)。支持 **Skills
+扩展** 的 MCP 客户端连接 `/mcp` 就能拿到它（名为 `quotapulse` 的 skill），什么都不用
+装；其他客户端也能把这些文件当作资源读取，地址在 `skill://quotapulse/` 下。想在别处
+使用，用 `npx skills add itswl/quotapulse` 安装，或者把这个目录复制到你的智能体的
+skills 目录里。
 
 ## 用脚本上报
 
@@ -170,11 +182,14 @@ docker compose exec quotapulse /quotapulse export --secrets > backup.json
 
 ## 更多
 
+- [docs/agents.md](docs/agents.md) —— 在你旁边干活的智能体：权限、记录、问题归属、先行处理、先问再做
+- [docs/operations.md](docs/operations.md) —— 全部操作，给智能体和脚本看
 - [docs/API.md](docs/API.md) —— HTTP 接口、Webhook 负载、Prometheus 指标
 - [docs/providers.md](docs/providers.md) —— 如何接入一个平台
 - [docs/bundle.md](docs/bundle.md) —— 导出、导入，以及从文件启动
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) —— 它是怎么设计的，为什么这样设计
-- [docs/migrating-from-0.x.md](docs/migrating-from-0.x.md) —— 从旧版本迁移
+- [docs/upgrading-to-2.md](docs/upgrading-to-2.md) —— 从 1.x 升级
+- [docs/migrating-from-0.x.md](docs/migrating-from-0.x.md) —— 从 0.x 迁移
 
 ## 开发
 
