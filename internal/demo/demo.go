@@ -22,6 +22,7 @@ import (
 
 	"github.com/itswl/quotapulse/internal/core"
 	"github.com/itswl/quotapulse/internal/engine"
+	"github.com/itswl/quotapulse/internal/ops"
 	"github.com/itswl/quotapulse/internal/recur"
 )
 
@@ -36,6 +37,23 @@ type World struct {
 	mu       sync.Mutex
 	balances map[string]float64 // by platform host
 	started  time.Time
+	// offset moves the world's clock back while the story is told, so that
+	// what happened days ago is written down as days ago.
+	offset time.Duration
+}
+
+// Now is the world's clock: the engine of a demo runs on it.
+func (w *World) Now() time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.now().Add(w.offset)
+}
+
+// ago sets the clock back by d until the next call; ago(0) is the present.
+func (w *World) ago(d time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.offset = -d
 }
 
 // New builds a world. lang picks the language of the sample names.
@@ -146,8 +164,9 @@ func workday(at time.Time) float64 {
 	return shape
 }
 
-// Seed fills an empty install.
-func (w *World) Seed(ctx context.Context, e *engine.Engine) error {
+// Seed fills an empty install. The catalog is how the agents in the story
+// act, exactly as real ones would.
+func (w *World) Seed(ctx context.Context, e *engine.Engine, o *ops.Ops) error {
 	st := e.Store()
 	now := w.now()
 
@@ -322,6 +341,11 @@ func (w *World) Seed(ctx context.Context, e *engine.Engine) error {
 		return err
 	}
 
+	// The agents arrived a few days ago, before anything below went wrong.
+	if err := w.agentsArrive(ctx, o); err != nil {
+		return fmt.Errorf("agents: %w", err)
+	}
+
 	// Now let the real engine look at all of it.
 	for _, a := range accounts {
 		if err := e.SampleAccount(ctx, ids[a.provider]); err != nil {
@@ -334,18 +358,11 @@ func (w *World) Seed(ctx context.Context, e *engine.Engine) error {
 	if err := e.EvaluateReminders(ctx); err != nil {
 		return err
 	}
-	e.Dispatch(ctx)
-
-	_, err = e.CreateAgent(ctx, engine.AgentInput{
-		Name: core.Ptr(w.pick("coding-agent", "编程助手")), Scopes: &[]string{core.ScopeRead, core.ScopeAct},
-	})
-	if err != nil {
-		return err
+	if err := w.agentsAtWork(ctx, o); err != nil {
+		return fmt.Errorf("agents at work: %w", err)
 	}
-	_, err = e.CreateAgent(ctx, engine.AgentInput{
-		Name: core.Ptr("claude-code-reporter"), Kind: core.Ptr(core.AgentKindIntegration), Scopes: &[]string{core.ScopeIngest},
-	})
-	return err
+	e.Dispatch(ctx)
+	return nil
 }
 
 // past records a closed incident with its two messages, so the activity

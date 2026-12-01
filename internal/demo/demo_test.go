@@ -13,6 +13,7 @@ import (
 	"github.com/itswl/quotapulse/internal/core"
 	"github.com/itswl/quotapulse/internal/engine"
 	"github.com/itswl/quotapulse/internal/notify"
+	"github.com/itswl/quotapulse/internal/ops"
 	"github.com/itswl/quotapulse/internal/provider"
 	"github.com/itswl/quotapulse/internal/secret"
 	"github.com/itswl/quotapulse/internal/store"
@@ -37,11 +38,9 @@ func seedAt(t *testing.T, lang string, now time.Time) *engine.Engine {
 	fetcher.HTTP = world.HTTPClient()
 	sender := notify.NewSender()
 	sender.HTTP = world.HTTPClient()
-	e := engine.New(engine.Options{
-		Store: st, Fetcher: fetcher, Sender: sender, Now: clock,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err := world.Seed(context.Background(), e); err != nil {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	e := engine.New(engine.Options{Store: st, Fetcher: fetcher, Sender: sender, Now: world.Now, Log: quiet})
+	if err := world.Seed(context.Background(), e, ops.New(e, quiet)); err != nil {
 		t.Fatal(err)
 	}
 	return e
@@ -228,6 +227,45 @@ func TestWhatIsShownIsRounded(t *testing.T) {
 		}
 		if found := subSecond.Find(raw); found != nil {
 			t.Errorf("%s: a time finer than a second: %s", name, found)
+		}
+	}
+}
+
+// The demo shows agents at work: one that answers first, an incident it
+// handed to the person with a note, one it dealt with itself, a change it
+// asks the person to approve — and a log that tells all of it.
+func TestTheDemoShowsAgentsAtWork(t *testing.T) {
+	ctx := context.Background()
+	for _, lang := range []string{"en", "zh"} {
+		e := seed(t, lang)
+		agents, _ := e.Agents(ctx)
+		if len(agents) != 3 {
+			t.Fatalf("%s: agents = %d", lang, len(agents))
+		}
+		settings, _ := e.Settings(ctx)
+		if settings.Responder.Agent == "" {
+			t.Errorf("%s: nobody answers first", lang)
+		}
+		handed, acked := false, false
+		open, _ := e.Store().OpenIncidents(ctx)
+		for _, inc := range open {
+			handed = handed || (inc.Assignee != nil && inc.Assignee.IsPerson())
+			acked = acked || (inc.AckedBy != nil && inc.AckedBy.ID == settings.Responder.Agent)
+		}
+		pending, _ := e.Proposals(ctx, store.ProposalFilter{State: core.ProposalPending})
+		if !handed || !acked || len(pending) != 1 {
+			t.Errorf("%s: handed over %v, acknowledged by the agent %v, proposals waiting %d", lang, handed, acked, len(pending))
+		}
+		events, _ := e.Events(ctx, store.EventFilter{Limit: 200})
+		seen := map[string]bool{}
+		for _, ev := range events {
+			seen[ev.Type] = true
+		}
+		for _, want := range []string{"agent.added", "settings.updated", "incident.opened", "incident.assigned",
+			"incident.noted", "incident.handed_over", "incident.acknowledged", "proposal.created"} {
+			if !seen[want] {
+				t.Errorf("%s: the log lacks %s", lang, want)
+			}
 		}
 	}
 }
