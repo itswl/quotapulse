@@ -1,0 +1,636 @@
+/* Working beside agents: who did something (.actor), who has a problem and
+   the latest word on it (.whose), what an agent asks (.ask), what a change
+   changed (.changes), the log's entries (.entries, .entry), a problem's own
+   page (.inc-*) and Settings → Agents (.ag-*).
+
+   An agent is told from a person at a glance: a person is a filled disc, an
+   agent an outlined square — ink on paper, no colour of its own, so that the
+   colours keep meaning severity. */
+
+/* ---------- who ---------- */
+
+.actor {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 550;
+  color: var(--text);
+}
+
+.actor__mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.actor--sm .actor__mark {
+  width: 18px;
+  height: 18px;
+}
+
+.actor--agent .actor__mark {
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1.5px var(--text);
+}
+
+.actor--sm.actor--agent .actor__mark {
+  border-radius: 5px;
+}
+
+.actor--system .actor__mark {
+  background: var(--accent-weak);
+  color: var(--text-2);
+}
+
+.actor__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- who has a problem, on Now ---------- */
+
+.whose {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-1);
+  background: var(--bg);
+  color: var(--text-2);
+  text-decoration: none;
+  font-size: var(--fs-13);
+  line-height: 1.45;
+}
+
+.whose:hover {
+  background: var(--accent-weak);
+}
+
+.whose .actor,
+.entry__who .actor,
+.inc-owner .actor {
+  flex: none;
+}
+
+.whose .actor {
+  margin-top: 1px;
+}
+
+.whose__text {
+  min-width: 0;
+}
+
+.whose__owner {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.whose__owner + .whose__word::before {
+  content: ' · ';
+  color: var(--text-3);
+}
+
+.whose__word {
+  overflow-wrap: anywhere;
+}
+
+/* What an agent handed to the person is theirs now: it says so. */
+.whose--yours {
+  background: var(--info-bg);
+  color: var(--text);
+}
+
+.whose--yours:hover {
+  background: color-mix(in oklab, var(--info-bg) 80%, var(--info) 8%);
+}
+
+/* ---------- what an agent asks ---------- */
+
+.asks {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.ask {
+  position: relative;
+  padding: var(--s-4) var(--s-5);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+/* A question, not an alarm: the edge is the info colour. */
+.ask::after {
+  content: '';
+  position: absolute;
+  top: var(--s-3);
+  bottom: var(--s-3);
+  left: 0;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--info);
+}
+
+.ask--decided::after {
+  background: var(--border-strong);
+}
+
+.ask--full {
+  margin-bottom: var(--s-6);
+}
+
+.ask__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--text-2);
+  font-size: var(--fs-13);
+}
+
+.ask__verb {
+  color: var(--text-2);
+}
+
+.ask__what {
+  margin-top: var(--s-2);
+  font-size: var(--fs-16);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ask__subject {
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.ask__why {
+  margin-top: var(--s-1);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.ask__would {
+  margin-top: var(--s-1);
+  color: var(--text-2);
+  font-size: var(--fs-13);
+}
+
+.ask__part {
+  margin-top: var(--s-4);
+}
+
+.ask__label {
+  margin-bottom: var(--s-2);
+  color: var(--text-3);
+  font-size: var(--fs-12);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.ask .banner {
+  margin-top: var(--s-4);
+}
+
+.ask__input {
+  margin-top: var(--s-4);
+  color: var(--text-2);
+  font-size: var(--fs-13);
+}
+
+.ask__input summary {
+  cursor: pointer;
+}
+
+.ask__input pre {
+  margin-top: var(--s-2);
+  padding: var(--s-3);
+  border-radius: var(--r-1);
+  background: var(--bg);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  line-height: 1.5;
+}
+
+.ask__decide {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+  margin-top: var(--s-4);
+}
+
+.ask__buttons {
+  display: inline-flex;
+  gap: var(--s-2);
+  margin-left: auto;
+}
+
+.ask__add-note.btn {
+  margin-left: calc(var(--s-2) * -1);
+  color: var(--text-2);
+}
+
+.ask__note {
+  flex: 1 1 100%;
+}
+
+.ask__note textarea,
+.inc-note textarea {
+  width: 100%;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-1);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.ask__open {
+  color: var(--text-2);
+  font-size: var(--fs-13);
+}
+
+.ask__expires {
+  flex: 1 1 100%;
+  color: var(--text-3);
+  font-size: var(--fs-12);
+}
+
+.ask__outcome {
+  margin-top: var(--s-3);
+  color: var(--text-2);
+}
+
+.ask__when {
+  color: var(--text-3);
+}
+
+/* ---------- what a change changed ---------- */
+
+.changes {
+  display: grid;
+  gap: var(--s-1);
+  margin-top: var(--s-2);
+  font-size: var(--fs-13);
+}
+
+.changes__row {
+  display: grid;
+  grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
+  gap: var(--s-3);
+  align-items: baseline;
+}
+
+.changes__field code {
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+}
+
+.changes__values {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.changes__before {
+  color: var(--text-3);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+.changes__arrow {
+  margin: 0 6px;
+  color: var(--text-3);
+}
+
+.changes__after {
+  font-weight: 600;
+}
+
+.changes__whole {
+  margin-top: var(--s-2);
+  color: var(--text-2);
+  font-size: var(--fs-13);
+}
+
+.changes__whole--gone {
+  color: var(--critical);
+  font-weight: 600;
+}
+
+/* ---------- the log's entries, and a problem's timeline ---------- */
+
+.entries {
+  display: grid;
+}
+
+.entries--compact .entry {
+  padding: var(--s-1) 0;
+}
+
+.entry {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: var(--s-3);
+  padding: var(--s-3) 0;
+}
+
+.entry + .entry {
+  border-top: 1px solid var(--border);
+}
+
+.entry__who {
+  padding-top: 1px;
+}
+
+.entry__send {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: var(--text-3);
+}
+
+.entry__summary {
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.entry__summary a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.entry__summary a:hover {
+  text-decoration: underline;
+}
+
+.entry--quiet .entry__summary {
+  color: var(--text-2);
+  font-size: var(--fs-13);
+}
+
+.entry__note,
+.inc-handoff__note {
+  margin: var(--s-1) 0 0;
+  padding-left: var(--s-3);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.entry__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s-2);
+  margin-top: 2px;
+  color: var(--text-3);
+  font-size: var(--fs-12);
+}
+
+.entry__more.btn {
+  height: auto;
+  padding: 0 var(--s-1);
+  color: var(--text-2);
+  font-size: var(--fs-12);
+}
+
+/* ---------- a problem's own page ---------- */
+
+.inc {
+  display: grid;
+  gap: var(--s-5);
+  max-width: 760px;
+}
+
+.inc .section {
+  margin-top: 0;
+}
+
+.inc__title {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+}
+
+.inc__title .status-dot {
+  margin-top: 0.3em;
+}
+
+.inc__sub {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.inc__detail {
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+
+.inc__empty {
+  color: var(--text-3);
+}
+
+.inc-loading {
+  margin-top: var(--s-4);
+}
+
+.inc-owner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+  color: var(--text-2);
+}
+
+.inc-owner__line {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.inc-owner__nobody {
+  color: var(--text-3);
+}
+
+.inc-owner__acked {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ok);
+  font-size: var(--fs-13);
+}
+
+.inc-handoff {
+  border-color: color-mix(in oklab, var(--info) 35%, var(--border));
+  background: var(--info-bg);
+}
+
+.inc-handoff__who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--text-2);
+}
+
+.inc-handoff__note {
+  margin-top: var(--s-2);
+  border-left-color: var(--info);
+  font-size: var(--fs-16);
+}
+
+.inc-actions__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.inc-note {
+  display: grid;
+  gap: var(--s-2);
+  margin-top: var(--s-3);
+}
+
+.inc-note__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
+
+.inc-about {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.inc-about:hover {
+  border-color: var(--border-strong);
+}
+
+.inc-about__text {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+
+.inc-about__name {
+  font-weight: 600;
+}
+
+.inc-about__line {
+  color: var(--text-2);
+  font-size: var(--fs-13);
+}
+
+.inc-about__go {
+  color: var(--text-2);
+  font-size: var(--fs-13);
+  white-space: nowrap;
+}
+
+/* ---------- Settings → Agents ---------- */
+
+.ag-item__about {
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: var(--fs-13);
+  text-wrap: pretty;
+}
+
+.ag-item__asks {
+  color: var(--text-3);
+  font-size: var(--fs-12);
+}
+
+.ag-responder__body {
+  margin-bottom: var(--s-4);
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+
+.ag-levels {
+  display: grid;
+  border: 1px solid var(--border);
+  border-radius: var(--r-1);
+  overflow: hidden;
+}
+
+.ag-level {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-3);
+}
+
+.ag-level + .ag-level {
+  border-top: 1px solid var(--border);
+}
+
+.ag-level__name {
+  font-weight: 600;
+}
+
+.ag-level__name code {
+  margin-left: 4px;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  font-weight: 400;
+}
+
+.ag-level__help {
+  color: var(--text-2);
+  font-size: var(--fs-13);
+  line-height: 1.4;
+}
+
+@media (max-width: 560px) {
+  .ag-level {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ask__buttons {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .ask__buttons .btn {
+    flex: 1;
+  }
+}
+
+.inc-give.select,
+.inc-give {
+  width: auto;
+  min-width: 140px;
+}

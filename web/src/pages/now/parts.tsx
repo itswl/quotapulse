@@ -5,7 +5,7 @@ import { ArrowUpRight, BatteryLow, CalendarDays, Check, ChevronRight, CircleChec
 import { useEffect, useState } from 'preact/hooks';
 import { ackIncident, unackIncident } from '../../api/endpoints';
 import type { IncidentView, MeterView, Overview, SpendSummary } from '../../api/types';
-import { Amount, Button, Chip, cx, DayBlock, LinkButton, MeterQuotaBar, meterTone, runwayOf, runwayText, StatusDot, toast } from '../../components';
+import { ActorBadge, Amount, Button, Chip, cx, DayBlock, LinkButton, MeterQuotaBar, meterTone, runwayOf, runwayText, StatusDot, toast } from '../../components';
 import { RunwayBar } from '../../charts';
 import { errorText } from '../../errors';
 import { formatAgo, formatAmount, formatDateTime, formatDays, formatIn, formatMonth, formatPercent, formatUntil } from '../../format';
@@ -76,6 +76,28 @@ function remedy(incident: IncidentView, data: Overview): { href: string; label: 
   return { href: incident.path, label: t('overview.attention.open') };
 }
 
+/** Who has a problem, and the latest word on it — an agent's note, its
+ *  hand-over — linking to the problem's own page, where the rest is. */
+export function Whose({ incident }: { incident: IncidentView }) {
+  const owner = incident.assignee;
+  const word = incident.word;
+  if (!owner && !word) return null;
+  let line = '';
+  if (owner?.kind === 'agent') line = t('agents.owner.agent', { name: owner.name });
+  else if (owner?.kind === 'person' && word?.type === 'incident.handed_over') line = t('agents.owner.handed', { name: word.by.name });
+  else if (owner?.kind === 'person') line = t('agents.owner.you');
+  const who = owner?.kind === 'person' && word ? word.by : (owner ?? word?.by);
+  return (
+    <Link class={cx('whose', owner?.kind === 'person' && 'whose--yours')} href={`/incidents/${incident.id}`}>
+      <ActorBadge actor={who} size="sm" nameless />
+      <span class="whose__text">
+        {line && <span class="whose__owner">{line}</span>}
+        {word && <span class="whose__word">“{word.note}”</span>}
+      </span>
+    </Link>
+  );
+}
+
 export function Problem({ incident, data }: { incident: IncidentView; data: Overview }) {
   // Acknowledging shows at once; the server's answer arrives with the next
   // refresh and replaces this guess.
@@ -103,6 +125,7 @@ export function Problem({ incident, data }: { incident: IncidentView; data: Over
           <Link href={incident.path}>{incident.headline}</Link>
         </p>
         {incident.detail && <p class="problem__detail">{incident.detail}</p>}
+        <Whose incident={incident} />
         <div class="problem__foot">
           <time class="problem__since" dateTime={incident.opened_at} title={formatDateTime(incident.opened_at)}>
             {t('common.incident.opened', { ago: formatAgo(incident.opened_at) })}

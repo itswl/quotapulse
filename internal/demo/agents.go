@@ -44,6 +44,7 @@ func (w *World) agentsArrive(ctx context.Context, o *ops.Ops) error {
 	defer w.ago(0)
 	type added struct {
 		Agent struct{ ID string }
+		Key   string
 	}
 	var opsAgent added
 	w.ago(74 * time.Hour)
@@ -56,11 +57,12 @@ func (w *World) agentsArrive(ctx context.Context, o *ops.Ops) error {
 		return err
 	}
 	w.ago(73*time.Hour + 50*time.Minute)
+	var coding, reporter added
 	if err := w.call(ctx, o, person, "add_agent", map[string]any{
 		"name":        w.pick("coding-agent", "编程助手"),
 		"description": w.pick("Checks headroom before a long run, and keeps the plans' renewal dates.", "长任务开跑前查余量，顺便记着各个套餐的续费日。"),
 		"scopes":      []string{core.ScopeRead, core.ScopeAct},
-	}, nil); err != nil {
+	}, &coding); err != nil {
 		return err
 	}
 	w.ago(73*time.Hour + 45*time.Minute)
@@ -68,7 +70,7 @@ func (w *World) agentsArrive(ctx context.Context, o *ops.Ops) error {
 		"name": "claude-code-reporter", "kind": core.AgentKindIntegration,
 		"description": w.pick("Reports what Claude Code has cost this month, every ten minutes.", "每十分钟上报一次 Claude Code 本月的花费。"),
 		"scopes":      []string{core.ScopeIngest},
-	}, nil); err != nil {
+	}, &reporter); err != nil {
 		return err
 	}
 	w.ago(73*time.Hour + 30*time.Minute)
@@ -79,7 +81,14 @@ func (w *World) agentsArrive(ctx context.Context, o *ops.Ops) error {
 	}, nil); err != nil {
 		return err
 	}
-	w.ago(73*time.Hour + 20*time.Minute)
+	// Each has been in touch since; the reporter reports every few minutes.
+	w.ago(0)
+	for _, key := range []string{opsAgent.Key, coding.Key, reporter.Key} {
+		o.Engine().Authenticate(ctx, key)
+	}
+	// Answering first is set now, before the incidents below open: a
+	// setting changed in the past would judge the meters against a clock
+	// their readings are not on.
 	return w.call(ctx, o, person, "update_settings", map[string]any{
 		"responder": opsAgent.Agent.ID, "hold_minutes": 15,
 		"reason": w.pick("Let the ops agent take the routine first.", "日常的事先交给运维助手。"),

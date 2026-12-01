@@ -473,7 +473,7 @@ func TestADryRunReportsWithoutChanging(t *testing.T) {
 	for _, e := range out.Events {
 		resolved = resolved || e.Type == core.EventIncidentResolved
 	}
-	if !resolved || !strings.Contains(out.Would, "resolve 1 incident") {
+	if !resolved || !strings.Contains(out.Would, "resolve 1 incident.") {
 		t.Errorf("the rehearsal does not say the warning would go: %q %+v", out.Would, out.Events)
 	}
 	if len(b.open()) != 1 || len(b.log()) != before {

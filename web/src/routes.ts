@@ -8,12 +8,15 @@
 //   /spend[/…]            money
 //   /activity[/…]         history: what happened, and what was sent
 //   /settings[/:section]  settings; params.rest for anything deeper
+//   /incidents/:id        one problem: who has it, its story, what to do —
+//                         where a hand-over or an approval links to
 //
 // The addresses are the ones notifications have always linked to
 // (/meters/:id, /meters#account, /dates, /settings/channels), so a link in
 // an old message still lands on the right thing.
 import type { ComponentType } from 'preact';
 import ActivityPage from './pages/activity';
+import IncidentPage from './pages/incident';
 import NowPage from './pages/now';
 import SettingsPage from './pages/settings';
 import SpendPage from './pages/spend';
@@ -44,6 +47,7 @@ const routes: RouteDef[] = [
   { pattern: '/spend/*', area: 'money', page: SpendPage },
   { pattern: '/activity', area: 'history', page: ActivityPage },
   { pattern: '/activity/*', area: 'history', page: ActivityPage },
+  { pattern: '/incidents/:id', area: 'history', page: IncidentPage },
   { pattern: '/settings', area: 'settings', page: SettingsPage },
   { pattern: '/settings/:section', area: 'settings', page: SettingsPage },
   { pattern: '/settings/:section/*', area: 'settings', page: SettingsPage },

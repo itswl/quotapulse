@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { DeliveryQuery, IncidentQuery } from '../src/api/endpoints';
 import type { Delivery, IncidentView } from '../src/api/types';
-import { boldRuns, deliveryPager, deliveryState, dropReason, eventFeed, groupByDay, incidentPager, isLocalPath, loadWindow } from '../src/pages/activity/logic';
+import { boldRuns, deliveryPager, deliveryState, dropReason, eventFeed, groupByDay, handledBy, incidentPager, isLocalPath, loadWindow } from '../src/pages/activity/logic';
 
 const SHANGHAI = 'Asia/Shanghai';
 
@@ -209,6 +209,14 @@ describe('what became of a notification', () => {
     assert.equal(dropReason('the channel was deleted'), 'channelDeleted');
     assert.equal(dropReason('410 Gone'), undefined);
     assert.equal(dropReason('constructor'), undefined);
+  });
+
+  it('recognises what the agent that answers first spared the person, and who it was', () => {
+    assert.equal(dropReason('handled by ops-agent: nobody needed waking'), 'handled');
+    assert.equal(handledBy('handled by ops-agent: nobody needed waking'), 'ops-agent');
+    assert.equal(handledBy('handled by 运维助手: nobody needed waking'), '运维助手');
+    assert.equal(dropReason('handed over to the person'), 'handedOver');
+    assert.equal(handledBy('the channel was deleted'), '');
   });
 });
 
