@@ -4,10 +4,10 @@ go 1.27
 
 require (
 	github.com/fernet/fernet-go v0.0.0-20240119011108-303da6aec611
-	github.com/go-sql-driver/mysql v1.10.1
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/itswl/quotapulse v0.0.0
 	github.com/jackc/pgx/v5 v5.13.0
-	modernc.org/sqlite v1.62.0
+	modernc.org/sqlite v1.63.0
 )
 
 require (
