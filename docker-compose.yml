@@ -7,9 +7,9 @@
 # this file is read when there is one, and nothing in it is required (see
 # .env.example).
 #
-# It runs the published image's 1.x line: a pull brings the newest 1.x, never
-# a 2.0 that changes things you did not choose. To hold one release, set
-# QUOTAPULSE_VERSION in .env.
+# It runs the published image's 2.x line: a pull brings the newest 2.x, never
+# a 3.0 that changes things you did not choose. To hold one release, set
+# QUOTAPULSE_VERSION in .env. Coming from 1.x: docs/upgrading-to-2.md.
 #
 # Everything QuotaPulse knows lives in ./data: the database, its daily
 # backups, and the key that encrypts stored credentials. Back that directory up.
@@ -20,7 +20,7 @@
 services:
   quotapulse:
     # QUOTAPULSE_IMAGE replaces the whole reference: a fork, a mirror.
-    image: ${QUOTAPULSE_IMAGE:-ghcr.io/itswl/quotapulse:${QUOTAPULSE_VERSION:-1}}
+    image: ${QUOTAPULSE_IMAGE:-ghcr.io/itswl/quotapulse:${QUOTAPULSE_VERSION:-2}}
     container_name: quotapulse
     restart: unless-stopped
     # It starts as root only to take ./data over — Docker makes a missing

@@ -19,9 +19,9 @@ docker compose exec quotapulse /quotapulse export --secrets > before-2.0.json
 # or stop the container and copy the whole data directory, key file included
 ```
 
-The compose file you installed with follows the 1.x line (`:1`), so
-`docker compose pull` alone never moves you to 2.0. Choose it: set
-`QUOTAPULSE_VERSION=2` in `.env`, then
+A compose file from 1.x follows the 1.x line (`:1`), so `docker compose pull`
+alone never moves you to 2.0. Choose it: fetch the compose file again — it
+follows the 2.x line now — or set `QUOTAPULSE_VERSION=2` in `.env`, then
 
 ```bash
 docker compose pull && docker compose up -d
