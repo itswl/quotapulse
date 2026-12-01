@@ -460,7 +460,7 @@ func (e *Engine) agentsDigest(ctx context.Context, l i18n.Lang, s core.Settings,
 	names, working := map[string]string{}, 0
 	for _, a := range agents {
 		names[a.ID] = a.Name
-		if a.Kind == core.AgentKindAgent {
+		if a.Kind == core.AgentKindAgent && a.Enabled {
 			working++
 		}
 	}
