@@ -87,12 +87,14 @@ func (o *Ops) Do(ctx context.Context, p Principal, name string, raw json.RawMess
 	case !op.Writes():
 		out, err := op.handle(ctx, c, input)
 		return Result{Outcome: Done, Output: out}, err
+	case dryRun:
+		// A rehearsal changes nothing, so anyone who may ask for a change
+		// may rehearse it — and it never makes a proposal by itself.
+		out, err := o.rehearse(ctx, c, op, input)
+		return Result{Outcome: Rehearsed, Output: out}, err
 	case grant == ByProposal:
 		out, err := o.propose(ctx, c, op, input)
 		return Result{Outcome: Proposed, Output: out}, err
-	case dryRun:
-		out, err := o.rehearse(ctx, c, op, input)
-		return Result{Outcome: Rehearsed, Output: out}, err
 	}
 	out, err := o.carryOut(ctx, c, opts.IdempotencyKey, func(ctx context.Context) (any, error) {
 		return op.handle(ctx, c, input)
@@ -428,6 +430,8 @@ func would(c *Call, r Rehearsal) string {
 		s = l.Pick("Would remove "+what+" for good", "将永久删除「"+what+"」")
 	case len(r.Changes) == 0:
 		s = l.Pick("Would change nothing on "+what, "「"+what+"」不会有任何变化")
+	case c.subject.Type == core.SubjectSettings:
+		s = l.Pick("Would change "+count(len(r.Changes), "setting", "settings"), fmt.Sprintf("将修改 %d 项设置", len(r.Changes)))
 	default:
 		s = l.Pick(fmt.Sprintf("Would change %s of %s", count(len(r.Changes), "field", "fields"), what),
 			fmt.Sprintf("将修改「%s」的 %d 处", what, len(r.Changes)))

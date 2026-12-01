@@ -328,6 +328,14 @@ func TestAChangeAnAgentMayOnlyProposeWaitsForThePerson(t *testing.T) {
 	if settings, _ := b.e.Settings(ctx); settings.Timezone != "Asia/Shanghai" {
 		t.Fatal("a proposal changed the settings before anyone approved it")
 	}
+	// Rehearsing what it may only ask for changes nothing and asks nothing.
+	rehearsal, rehearsed := ok[Rehearsal](b, asker, "update_settings", map[string]any{"anomaly": false, "dry_run": true})
+	if rehearsed.Outcome != Rehearsed || !rehearsal.DryRun || rehearsal.Would != "Would change 1 setting." {
+		t.Fatalf("a dry run of a proposal-only change = %s %+v", rehearsed.Outcome, rehearsal)
+	}
+	if pending, _ := b.e.Proposals(ctx, store.ProposalFilter{State: core.ProposalPending}); len(pending) != 1 {
+		t.Fatalf("a dry run made a proposal: %d waiting", len(pending))
+	}
 	var tz *Change
 	for i := range out.Proposal.Changes {
 		if out.Proposal.Changes[i].Field == "timezone" {
