@@ -445,49 +445,62 @@ func TestTheDigestSaysWhenAgentsDidNothing(t *testing.T) {
 }
 
 func TestAnAgentTakingBackItsAcknowledgementTellsThePerson(t *testing.T) {
-	w := newWorld(t)
-	bot, botHook := w.responder(15)
-	w.low("wallet")
-	w.e.Dispatch(ctx)
-	botHook.take()
-	id := w.open()[0].ID
-	_, err := w.e.Ack(ctx, id, true, bot.Actor(core.ViaMCP))
-	w.must(err)
+	setup := func() (*world, NewAgent, string) {
+		w := newWorld(t)
+		bot, botHook := w.responder(15)
+		w.low("wallet")
+		w.e.Dispatch(ctx)
+		botHook.take()
+		id := w.open()[0].ID
+		_, err := w.e.Ack(ctx, id, true, bot.Actor(core.ViaMCP))
+		w.must(err)
+		return w, bot, id
+	}
+
+	// Taken back inside the hold: the person hears now — the agent had its
+	// turn — and only once.
+	w, bot, id := setup()
 	w.advance(5 * time.Minute)
 	expect(t, w.dispatch())
-
-	// Taken back inside the hold: the person hears when it ends, as if the
-	// agent had never said it was dealt with.
+	_, err := w.e.Ack(ctx, id, false, bot.Actor(core.ViaMCP))
+	w.must(err)
+	expectStart(t, w.dispatch(), "余额约")
+	w.advance(time.Hour)
+	expect(t, w.dispatch())
+	// Acknowledged and taken back again: they have been told already.
+	_, err = w.e.Ack(ctx, id, true, bot.Actor(core.ViaMCP))
+	w.must(err)
 	_, err = w.e.Ack(ctx, id, false, bot.Actor(core.ViaMCP))
 	w.must(err)
 	expect(t, w.dispatch())
-	w.advance(11 * time.Minute)
+
+	// Taken back in quiet hours: it waits for the morning like any news.
+	w, bot, id = setup()
+	w.settings(func(s *core.Settings) {
+		s.Quiet = core.QuietHours{Enabled: true, Start: "23:00", End: "08:00"}
+	})
+	w.at(2026, 11, 17, 2, 0)
+	_, err = w.e.Ack(ctx, id, false, bot.Actor(core.ViaMCP))
+	w.must(err)
+	expect(t, w.dispatch())
+	w.at(2026, 11, 17, 8, 0)
 	expectStart(t, w.dispatch(), "余额约")
 
-	// Taken back after it: at once.
-	w2 := newWorld(t)
-	bot2, _ := w2.responder(15)
-	w2.low("wallet")
-	w2.e.Dispatch(ctx)
-	id2 := w2.open()[0].ID
-	_, err = w2.e.Ack(ctx, id2, true, bot2.Actor(core.ViaMCP))
-	w2.must(err)
-	w2.advance(time.Hour)
-	expect(t, w2.dispatch())
-	_, err = w2.e.Ack(ctx, id2, false, bot2.Actor(core.ViaMCP))
-	w2.must(err)
-	expectStart(t, w2.dispatch(), "余额约")
-
 	// The person taking one back is not told what they are looking at.
-	w3 := newWorld(t)
-	bot3, _ := w3.responder(15)
-	w3.low("wallet")
-	w3.e.Dispatch(ctx)
-	id3 := w3.open()[0].ID
-	_, err = w3.e.Ack(ctx, id3, true, bot3.Actor(core.ViaMCP))
-	w3.must(err)
-	_, err = w3.e.Ack(ctx, id3, false, core.Owner(core.ViaDashboard))
-	w3.must(err)
-	w3.advance(time.Hour)
-	expect(t, w3.dispatch())
+	w, _, id = setup()
+	_, err = w.e.Ack(ctx, id, false, core.Owner(core.ViaDashboard))
+	w.must(err)
+	w.advance(time.Hour)
+	expect(t, w.dispatch())
+
+	// Taking back what nobody acknowledged tells nobody anything.
+	w, bot, id = setup()
+	w.advance(time.Hour)
+	expect(t, w.dispatch())
+	_, err = w.e.Ack(ctx, id, false, bot.Actor(core.ViaMCP))
+	w.must(err)
+	expectStart(t, w.dispatch(), "余额约")
+	_, err = w.e.Ack(ctx, id, false, bot.Actor(core.ViaMCP))
+	w.must(err)
+	expect(t, w.dispatch())
 }

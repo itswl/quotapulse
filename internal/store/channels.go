@@ -254,18 +254,15 @@ func (s *Store) DropHeldFor(ctx context.Context, incidentID, agentID, reason str
 	return int(n), nil
 }
 
-// RestoreHeld puts back the held deliveries of an incident that were dropped
-// for a reason starting with prefix: they go out when their hold ends, or at
-// once if it has. It reports how many went back.
-func (s *Store) RestoreHeld(ctx context.Context, incidentID, prefix string, now time.Time) (int, error) {
-	result, err := s.q(ctx).ExecContext(ctx, `UPDATE deliveries SET status = ?, last_error = '', not_before = MAX(not_before, ?)
-		WHERE incident_id = ? AND held_for != '' AND status = ? AND substr(last_error, 1, ?) = ?`,
-		core.DeliveryPending, unix(now), incidentID, core.DeliveryDropped, len(prefix), prefix)
-	if err != nil {
-		return 0, err
-	}
-	n, _ := result.RowsAffected()
-	return int(n), nil
+// PeopleTold reports whether a message about an incident has gone, or is on
+// its way, to a channel of the person's: sent, waiting, or failing after
+// trying. One dropped — held for an agent that dealt with it — does not count.
+func (s *Store) PeopleTold(ctx context.Context, incidentID string) (bool, error) {
+	var n int
+	err := s.q(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM deliveries d LEFT JOIN channels c ON c.id = d.channel_id
+		WHERE d.incident_id = ? AND d.status IN (?, ?, ?) AND COALESCE(c.agent_id, '') = ''`,
+		incidentID, core.DeliverySent, core.DeliveryPending, core.DeliveryFailed).Scan(&n)
+	return n > 0, err
 }
 
 // ChannelHealth is how a channel's recent deliveries went.

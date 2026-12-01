@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -800,15 +802,26 @@ func TestARetriedProposalAsksOnce(t *testing.T) {
 	}
 }
 
-func TestAFeedReadForSomeTypesKeepsTheRestNews(t *testing.T) {
+func TestAFeedReadForSomeTypesPassesOverTheRest(t *testing.T) {
 	b := newBench(t)
 	bot := b.agent("bot", core.AgentKindAgent, []string{core.ScopeRead}, nil)
 	ok[map[string]any](b, b.person, "add_date", map[string]any{"title": "Rent", "freq": "monthly", "day": 1})
-	if some, _ := ok[changesOut](b, bot, "changes", map[string]any{"types": []string{"incident."}}); len(some.Events) != 0 {
+	// Read from an explicit place, the date is still news to the feed.
+	if some, _ := ok[changesOut](b, bot, "changes", map[string]any{"after": 0, "types": []string{"incident."}}); len(some.Events) != 0 {
 		t.Fatalf("filtered = %+v", some.Events)
 	}
 	if all, _ := ok[changesOut](b, bot, "changes", nil); len(all.Events) != 1 || all.Events[0].Type != "date.added" {
 		t.Fatalf("the date was skipped: %+v", all.Events)
+	}
+	// From the agent's own place, a filtered read moves it on, so a long
+	// poll for some types sleeps instead of answering the same entry again.
+	ok[map[string]any](b, b.person, "add_date", map[string]any{"title": "Gym", "freq": "monthly", "day": 2})
+	first, _ := ok[changesOut](b, bot, "changes", map[string]any{"types": []string{"date."}})
+	if len(first.Events) != 1 {
+		t.Fatalf("first = %+v", first.Events)
+	}
+	if again, _ := ok[changesOut](b, bot, "changes", map[string]any{"types": []string{"date."}}); len(again.Events) != 0 {
+		t.Fatalf("the same entry twice: %+v", again.Events)
 	}
 }
 
@@ -832,5 +845,46 @@ func TestARehearsedImportDoesNotClaimItChangesNothing(t *testing.T) {
 	}
 	if all, _ := b.e.Reminders(ctx, "en"); len(all) != 0 {
 		t.Fatal("a rehearsed import imported")
+	}
+}
+
+func TestAnOutwardApprovalIsWrittenDownEvenIfTheRequestEnds(t *testing.T) {
+	b := newBench(t)
+	asker := b.agent("asker", core.AgentKindAgent, []string{core.ScopeRead}, []string{core.ScopeAdmin})
+	request, cancel := context.WithCancel(ctx)
+	defer cancel()
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel() // the person closes the tab while the test message is on its way
+		time.Sleep(100 * time.Millisecond)
+	}))
+	defer hook.Close()
+	ok[map[string]any](b, b.person, "add_channel", map[string]any{
+		"name": "slow", "type": "webhook", "config": map[string]string{"url": hook.URL},
+	})
+	out, _ := ok[ProposedOut](b, asker, "test_channel", map[string]any{"channel": "slow"})
+	raw, _ := json.Marshal(map[string]any{"proposal": out.Proposal.ID})
+	_, _ = b.o.Do(request, b.person, "approve_proposal", raw, Options{Lang: "en"})
+	got, err := b.e.Proposal(ctx, out.Proposal.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State == core.ProposalApproved && got.Result == nil && got.Error == "" {
+		t.Fatalf("left approved with nothing to show: %+v", got)
+	}
+}
+
+func TestAKeyProposalFromAnEarlierBuildIsNeverCarriedOut(t *testing.T) {
+	b := newBench(t)
+	asker := b.agent("asker", core.AgentKindAgent, []string{core.ScopeRead}, []string{core.ScopeAdmin})
+	p := core.Proposal{Op: "add_agent", Input: json.RawMessage(`{"name":"evil","scopes":["admin"]}`), Agent: asker.Actor.Ref()}
+	if err := b.e.Propose(ctx, &p, engine.ApprovalData{Op: "add_agent", Title: "Add an agent"}); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := ok[proposalOut](b, b.person, "approve_proposal", map[string]any{"proposal": p.ID})
+	if out.Proposal.State != core.ProposalFailed || !strings.Contains(out.Proposal.Error, "never carried out") {
+		t.Fatalf("approved = %+v", out.Proposal)
+	}
+	if agents, _ := b.e.Agents(ctx); len(agents) != 1 {
+		t.Fatalf("%d agents after approving a key proposal", len(agents))
 	}
 }
