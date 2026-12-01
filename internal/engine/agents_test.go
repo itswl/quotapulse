@@ -356,3 +356,83 @@ func TestRemovingAnAgentLetsGoOfItsWork(t *testing.T) {
 		}
 	}
 }
+
+func TestTheDigestSaysWhatAgentsDidAndWhatWaitsForThePerson(t *testing.T) {
+	w := newWorld(t)
+	w.at(2026, 11, 24, 9, 0)
+	w.settings(func(s *core.Settings) { s.Digest.Weekday = 0 }) // daily
+	bot, _ := w.responder(15)
+	helper := w.agent("helper", core.AgentKindAgent, core.ScopeRead)
+	w.agent("reporter", core.AgentKindIntegration, core.ScopeIngest)
+	w.low("wallet")
+	w.empty("card")
+	for _, inc := range w.open() {
+		if inc.Title == "card" {
+			_, err := w.e.HandOver(ctx, inc.ID, bot.Actor(core.ViaMCP), "the top-up needs your card")
+			w.must(err)
+		}
+	}
+	p := core.Proposal{Op: "update_meter", Input: json.RawMessage(`{}`), Agent: helper.Actor("").Ref(), Reason: "warn earlier"}
+	w.must(w.e.Propose(ctx, &p, ApprovalData{Op: "update_meter", Title: "Change a meter", TitleZH: "修改额度", Subject: "wallet"}))
+
+	// What the operations wrote to the log: the day's work, and older work
+	// a daily digest has already told of.
+	did := func(who NewAgent, typ string, ago time.Duration) {
+		_, err := w.e.Record(ctx, core.Event{Type: typ, Actor: who.Actor(core.ViaMCP), At: w.now.Add(-ago)})
+		w.must(err)
+	}
+	did(bot, core.EventIncidentAcknowledged, time.Hour)
+	did(bot, core.EventIncidentAcknowledged, 3*time.Hour)
+	did(bot, core.EventIncidentHandedOver, time.Minute)
+	did(bot, core.EventIncidentAssigned, time.Hour) // taking it: a step, not an outcome
+	did(bot, "meter.updated", 2*time.Hour)
+	did(bot, core.EventIncidentNoted, 2*time.Hour)
+	did(helper, core.EventProposalCreated, time.Minute)
+	did(helper, core.EventIncidentAcknowledged, 30*time.Hour)
+
+	w.dispatch() // the news itself
+	w.must(w.e.SendDigest(ctx))
+	got := w.dispatch()
+	if len(got) != 1 {
+		t.Fatalf("messages = %q", titles(got))
+	}
+	text := got[0].Text
+	contains(t, text,
+		"等你决定", "• helper 请你批准：修改额度 · wallet",
+		"需要关注", "余额约", " · ops-bot 在处理",
+		"智能体做了什么",
+		"ops-bot 确认了 2 个问题，转交给你 1 个问题，做了 1 处改动，留言 1 条",
+		"helper 请你批准 1 项改动")
+	// Asks come before problems, and are not listed twice.
+	if strings.Index(text, "等你决定") > strings.Index(text, "需要关注") || strings.Count(text, "请你批准：") != 1 {
+		t.Errorf("digest = %s", text)
+	}
+	// The card was handed to the person: nobody else has it.
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "card") && strings.Contains(line, "在处理") {
+			t.Errorf("a handed-over problem still reads as the agent's: %q", line)
+		}
+	}
+	if strings.Contains(text, "reporter") {
+		t.Errorf("an integration that did nothing was mentioned: %s", text)
+	}
+
+	// In English, and a week back.
+	w.settings(func(s *core.Settings) { s.Language = "en"; s.Digest.Weekday = 2 })
+	w.must(w.e.SendDigest(ctx))
+	got = w.dispatch()
+	contains(t, got[0].Text, "Asks you", "What agents did",
+		"ops-bot acknowledged 2 problems, handed 1 problem to you, made 1 change, left 1 note",
+		"helper acknowledged 1 problem, asked you for 1 change")
+}
+
+func TestTheDigestSaysWhenAgentsDidNothing(t *testing.T) {
+	w := newWorld(t)
+	w.must(w.e.SendDigest(ctx))
+	if text := w.dispatch()[0].Text; strings.Contains(text, "智能体") {
+		t.Errorf("without agents the digest spoke of them: %s", text)
+	}
+	w.agent("ops-bot", core.AgentKindAgent, core.ScopeRead)
+	w.must(w.e.SendDigest(ctx))
+	contains(t, w.dispatch()[0].Text, "智能体做了什么", "没有，智能体没有任何动作。")
+}

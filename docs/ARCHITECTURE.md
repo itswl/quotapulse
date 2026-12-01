@@ -9,7 +9,7 @@ agent as the one that uses it most: every capability is an operation an agent
 can call, every change is written down with who made it and why, problems
 have owners and can be handed from one to the other, and an agent can be let
 to answer first — while the person keeps everything they had, sees everything
-an agent does, and decides what an agent may only ask for. [agents.md](agents.md)
+an agent does, and decides what an agent may only ask for. [agents-and-the-person.md](agents-and-the-person.md)
 is that model from the user's side; [One interface](#one-interface) and
 [Agents and the person](#agents-and-the-person) below are how it is built.
 
@@ -117,7 +117,7 @@ What the dispatcher does for every change, whoever calls it:
 
 1. **Grants.** The person may do everything. An agent holds each scope
    directly, by proposal only, or not at all; a change it may only propose
-   becomes a [proposal](agents.md#asking-first) instead of happening. A few
+   becomes a [proposal](agents-and-the-person.md#asking-first) instead of happening. A few
    operations belong to one side: deciding on a proposal is the person's.
 2. **One transaction.** A change that only touches the database runs in one
    SQLite transaction carried by its context (`store.Atomic`), under the

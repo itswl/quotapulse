@@ -78,7 +78,7 @@ curl -H "Authorization: Bearer qp_…" https://pulse.example/api/v1/overview
 ```
 
 An agent has grants: scopes it holds directly, and scopes it holds by
-proposal only (see [agents.md](agents.md)). Each route below names the scope it
+proposal only (see [agents-and-the-person.md](agents-and-the-person.md)). Each route below names the scope it
 needs directly; a change the agent may only propose is refused on the
 dashboard's routes, with a hint to call the operation instead, where it
 becomes a proposal.
@@ -389,7 +389,7 @@ subscription back out.
 | `retention_days` | `730` | How long readings and closed incidents are kept |
 | `upcoming_days` | `60` | How far ahead the overview looks for dates |
 | `public_url` | `""` | Where the dashboard is reachable; notifications link to it. While empty, it is learned from the first browser that signs in at an address other than `localhost` |
-| `responder` | `{agent: "", hold_minutes: 15}` | The agent that answers first, by id, and how many minutes (1–240) the person's channels wait for it. It must be an agent with the `act` scope, switched on. See [agents.md](agents.md#answering-first) |
+| `responder` | `{agent: "", hold_minutes: 15}` | The agent that answers first, by id, and how many minutes (1–240) the person's channels wait for it. It must be an agent with the `act` scope, switched on. See [agents-and-the-person.md](agents-and-the-person.md#answering-first) |
 
 ## Export, import, system
 

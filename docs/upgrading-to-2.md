@@ -3,7 +3,7 @@
 2.0 makes agents first-class: they have identities of their own, every change
 is written to a log with who made it and why, problems have owners and can be
 handed over, an agent can answer first, and a change can be rehearsed or put
-to the person for approval. [agents.md](agents.md) is the whole model.
+to the person for approval. [agents-and-the-person.md](agents-and-the-person.md) is the whole model.
 
 For the person, nothing is taken away: the dashboard does everything it did,
 notifications behave exactly as before until you let an agent answer first,

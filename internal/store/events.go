@@ -147,3 +147,36 @@ func (s *Store) LastEventID(ctx context.Context) (int64, error) {
 	err := s.q(ctx).QueryRowContext(ctx, "SELECT COALESCE(MAX(id), 0) FROM events").Scan(&id)
 	return id, err
 }
+
+// Tally is how many entries one actor made of one type.
+type Tally struct {
+	Actor core.Actor
+	Type  string
+	Count int
+}
+
+// TallyEvents counts the entries made since a moment by actors of a kind, by
+// actor and type: what each agent did over a stretch, for the digest.
+func (s *Store) TallyEvents(ctx context.Context, actorKind string, since time.Time) ([]Tally, error) {
+	// The name is the one the actor had on its latest entry of the type.
+	rows, err := s.q(ctx).QueryContext(ctx, `SELECT actor_id, actor_name, type, COUNT(*), MAX(id) FROM events
+		WHERE actor_kind = ? AND at >= ? GROUP BY actor_id, type ORDER BY actor_id, type`,
+		actorKind, unix(since.UTC()))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tallies := []Tally{}
+	for rows.Next() {
+		var (
+			t    Tally
+			last int64
+		)
+		if err := rows.Scan(&t.Actor.ID, &t.Actor.Name, &t.Type, &t.Count, &last); err != nil {
+			return nil, err
+		}
+		t.Actor.Kind = actorKind
+		tallies = append(tallies, t)
+	}
+	return tallies, rows.Err()
+}
