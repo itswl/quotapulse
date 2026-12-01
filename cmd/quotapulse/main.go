@@ -7,6 +7,8 @@
 //	quotapulse import FILE     merge a bundle into the database
 //	quotapulse reset-password  forget the password, and print a link to choose another
 //	quotapulse healthcheck     exit 0 if the local server answers
+//	quotapulse ops [NAME]      the operations a key may call, from a running server
+//	quotapulse call NAME JSON  call one operation on a running server
 //	quotapulse version
 package main
 
@@ -126,6 +128,10 @@ func run(args []string) error {
 		return resetPassword(cfg)
 	case "healthcheck":
 		return healthcheck(cfg)
+	case "ops":
+		return runOps(args)
+	case "call":
+		return runCall(args, os.Stdin)
 	case "version", "-v", "--version":
 		fmt.Println("quotapulse", buildinfo.Version)
 		return nil
@@ -143,7 +149,13 @@ const usage = `Usage:
   quotapulse import FILE     merge a bundle into the database
   quotapulse reset-password  forget the password, and print a link to choose another
   quotapulse healthcheck     exit 0 if the local server answers
-  quotapulse version
+  quotapulse ops [NAME]      the operations a key may call on a running server,
+                             or one operation's input
+  quotapulse call NAME JSON  call one operation on a running server; JSON may
+                             also come on stdin. With QUOTAPULSE_URL and
+                             QUOTAPULSE_TOKEN (or --url and --token) set:
+                               quotapulse call whoami
+                               quotapulse call list_meters '{"query":"deepseek"}'
 
 Nothing has to be set: the password is chosen in the dashboard the first
 time it is opened. All of these are optional.
@@ -481,14 +493,14 @@ func runDemo(cfg config, args []string) error {
 	fetcher.HTTP = world.HTTPClient()
 	sender := notify.NewSender()
 	sender.HTTP = world.HTTPClient()
-	e := engine.New(engine.Options{Store: st, Fetcher: fetcher, Sender: sender, Log: log, Now: now})
-	if err := world.Seed(ctx, e); err != nil {
+	e := engine.New(engine.Options{Store: st, Fetcher: fetcher, Sender: sender, Log: log, Now: world.Now})
+	runner := runtime.New(e, log, "", "")
+	catalog := ops.New(e, log, ops.WithRunner(runner), ops.WithDemo(true))
+	if err := world.Seed(ctx, e, catalog); err != nil {
 		return fmt.Errorf("seed the demo: %w", err)
 	}
 	cfg.Listen, cfg.DataDir = *listenAddr, ""
 	log.Info("demo data is ready; sign in with the password \"" + demo.Password + "\"")
-	runner := runtime.New(e, log, "", "")
-	catalog := ops.New(e, log, ops.WithRunner(runner), ops.WithDemo(true))
 	return listen(ctx, cfg, log, &api.Server{
 		Engine: e, Keys: keys, Runner: runner, Log: log, Password: demo.Password,
 		Ops: catalog, Assets: assets(), MCP: mcp.Handler(catalog, log), Version: buildinfo.Version, Demo: true,
