@@ -90,11 +90,15 @@ func (o *Ops) inbox(ctx context.Context, c *Call, _ inboxIn) (inboxOut, error) {
 	}
 	switch {
 	case len(out.Assigned) > 0:
+		yours := "One problem is yours."
+		if n := len(out.Assigned); n > 1 {
+			yours = fmt.Sprintf("%d problems are yours. Start with the oldest.", n)
+		}
 		out.Next = l.Pick(
-			fmt.Sprintf("%d incident(s) are yours. Start with the oldest: get_incident shows its timeline and what can be done.", len(out.Assigned)),
-			fmt.Sprintf("有 %d 个事件归你处理。从最早的开始：get_incident 会给出时间线和可做的操作。", len(out.Assigned)))
+			yours+" get_incident shows its timeline and what can be done about it.",
+			fmt.Sprintf("有 %d 个问题归你处理，从最早的开始。get_incident 会给出经过和可做的操作。", len(out.Assigned)))
 	case len(out.Asks) > 0:
-		out.Next = l.Pick(fmt.Sprintf("%d change(s) wait for your decision.", len(out.Asks)), fmt.Sprintf("有 %d 项变更等你决定。", len(out.Asks)))
+		out.Next = l.Pick(count(len(out.Asks), "change waits", "changes wait")+" for your decision.", fmt.Sprintf("有 %d 项变更等你决定。", len(out.Asks)))
 	case len(out.Unassigned) > 0:
 		out.Next = l.Pick("Nothing is yours yet, but nobody owns these: take the ones you can handle with take_incident.",
 			"目前没有归你的事件，但这些无人认领：能处理的就用 take_incident 接手。")
