@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/itswl/quotapulse/internal/core"
 )
 
 func value(t *testing.T, s *Store, c context.Context, key string) string {
@@ -164,5 +166,40 @@ func TestEveryQueryGoesThroughTheOperationsTransaction(t *testing.T) {
 			line := strings.Count(string(raw[:min(len(raw), i)]), "\n") + 1
 			t.Errorf("%s:~%d reaches for the pool instead of q(ctx)", file, line)
 		}
+	}
+}
+
+// A proposal is decided once: a decision made from a stale reading finds it
+// decided. What it answered is kept sealed, and an answer a build before the
+// sealing left in the clear still reads.
+func TestAProposalIsDecidedOnceAndItsAnswerKeptSealed(t *testing.T) {
+	s := open(t)
+	p := core.Proposal{Op: "update_settings", Input: []byte(`{"runway_days":9}`), State: core.ProposalPending,
+		Agent: core.Actor{Kind: core.ActorAgent, ID: "agt_x", Name: "x"}}
+	must(t, s.SaveProposal(ctx, &p))
+
+	approved := p
+	approved.State, approved.Result = core.ProposalApproved, []byte(`{"key":"qp_secret"}`)
+	must(t, s.DecideProposal(ctx, approved, core.ProposalPending))
+	rejected := p
+	rejected.State = core.ProposalRejected
+	if err := s.DecideProposal(ctx, rejected, core.ProposalPending); !errors.Is(err, ErrStale) {
+		t.Fatalf("decided twice: %v", err)
+	}
+	var raw []byte
+	must(t, s.db.QueryRowContext(ctx, "SELECT result FROM proposals WHERE id = ?", p.ID).Scan(&raw))
+	if strings.Contains(string(raw), "qp_secret") {
+		t.Fatal("the answer is stored in the clear")
+	}
+	got, err := s.Proposal(ctx, p.ID)
+	must(t, err)
+	if got.State != core.ProposalApproved || string(got.Result) != `{"key":"qp_secret"}` {
+		t.Fatalf("got %s %s", got.State, got.Result)
+	}
+
+	_, err = s.db.ExecContext(ctx, "UPDATE proposals SET result = ? WHERE id = ?", `{"ok":true}`, p.ID)
+	must(t, err)
+	if old, _ := s.Proposal(ctx, p.ID); string(old.Result) != `{"ok":true}` {
+		t.Fatalf("an answer in the clear = %s", old.Result)
 	}
 }
