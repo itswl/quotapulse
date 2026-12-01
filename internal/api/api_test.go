@@ -19,6 +19,7 @@ import (
 
 	"github.com/itswl/quotapulse/internal/core"
 	"github.com/itswl/quotapulse/internal/engine"
+	"github.com/itswl/quotapulse/internal/ops"
 	"github.com/itswl/quotapulse/internal/secret"
 	"github.com/itswl/quotapulse/internal/store"
 )
@@ -44,7 +45,7 @@ func newSite(t *testing.T, change ...func(*Server)) *site {
 	e := engine.New(engine.Options{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	api := &Server{
 		Engine: e, Keys: keys, Password: password, Version: "test",
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Ops: ops.New(e, slog.New(slog.NewTextHandler(io.Discard, nil))),
 		Assets: fstest.MapFS{
 			"index.html":            {Data: []byte("<!doctype html><title>QuotaPulse</title>")},
 			"assets/app-abc123.js":  {Data: []byte("console.log(1)")},
@@ -85,11 +86,21 @@ func (s *site) signedIn() *client {
 }
 
 func (s *site) withToken(scopes ...string) *client {
-	token, err := s.engine.CreateToken(context.Background(), engine.TokenInput{Name: "t-" + strings.Join(scopes, "-"), Scopes: scopes})
+	name := "t-" + strings.Join(scopes, "-")
+	agent, err := s.engine.CreateAgent(context.Background(), engine.AgentInput{Name: &name, Scopes: &scopes})
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	return &client{t: s.t, site: s, http: &http.Client{}, token: token.Secret}
+	return &client{t: s.t, site: s, http: &http.Client{}, token: agent.Key}
+}
+
+// asAgent is a client acting as an agent with the given grants.
+func (s *site) asAgent(name string, scopes, propose []string) *client {
+	agent, err := s.engine.CreateAgent(context.Background(), engine.AgentInput{Name: &name, Scopes: &scopes, Propose: &propose})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return &client{t: s.t, site: s, http: &http.Client{}, token: agent.Key}
 }
 
 func (c *client) do(method, path string, body any) (int, []byte) {
@@ -878,7 +889,7 @@ func TestChangesAreLoggedWithoutTheirBodies(t *testing.T) {
 
 	text := logged.String()
 	for _, want := range []string{
-		`msg=change method=POST path=/api/v1/accounts by=token:t-admin status=201`,
+		`msg=change method=POST path=/api/v1/accounts by=agent:t-admin status=201`,
 		`path=/api/v1/sample by=session status=202`,
 		`path=/api/v1/sample by=anonymous status=401`,
 	} {

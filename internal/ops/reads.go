@@ -1,7 +1,7 @@
 // The read-only tools that are neither meters (meters.go) nor the admin
 // side (settings.go): the overview, dates, a month's spend and the incident
 // history.
-package mcp
+package ops
 
 import (
 	"context"
@@ -38,11 +38,11 @@ type attentionOut struct {
 	Counts             counts     `json:"counts" jsonschema:"how much is configured"`
 }
 
-func (t *tools) attention(ctx context.Context, in attentionIn) (attentionOut, error) {
+func (o *Ops) attention(ctx context.Context, c *Call, in attentionIn) (attentionOut, error) {
 	if in.Days < 0 || in.Days > 366 {
 		return attentionOut{}, &engine.InvalidError{Reason: "days must be between 1 and 366"}
 	}
-	overview, err := t.e.Overview(ctx, t.lang)
+	overview, err := o.e.Overview(ctx, c.Lang)
 	if err != nil {
 		return attentionOut{}, err
 	}
@@ -60,14 +60,14 @@ func (t *tools) attention(ctx context.Context, in attentionIn) (attentionOut, er
 	}
 	dates := overview.Upcoming
 	if in.Days > 0 {
-		if dates, err = t.datesWithin(ctx, in.Days); err != nil {
+		if dates, err = o.datesWithin(ctx, c, in.Days); err != nil {
 			return out, err
 		}
 	}
 	for _, d := range dates {
-		out.Upcoming = append(out.Upcoming, t.dateOf(d))
+		out.Upcoming = append(out.Upcoming, o.dateOf(c, d))
 	}
-	l := i18n.Of(t.lang)
+	l := i18n.Of(c.Lang)
 	switch {
 	case len(out.Open) == 0 && len(out.Upcoming) == 0:
 		out.Summary = l.Pick("Nothing needs attention.", "没有需要关注的事。")
@@ -84,8 +84,8 @@ func (t *tools) attention(ctx context.Context, in attentionIn) (attentionOut, er
 	return out, nil
 }
 
-func (t *tools) datesWithin(ctx context.Context, days int) ([]engine.ReminderView, error) {
-	all, err := t.e.Reminders(ctx, t.lang)
+func (o *Ops) datesWithin(ctx context.Context, c *Call, days int) ([]engine.ReminderView, error) {
+	all, err := o.e.Reminders(ctx, c.Lang)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ type listDatesOut struct {
 	Dates []Date `json:"dates"`
 }
 
-func (t *tools) listDates(ctx context.Context, in listDatesIn) (listDatesOut, error) {
+func (o *Ops) listDates(ctx context.Context, c *Call, in listDatesIn) (listDatesOut, error) {
 	if in.Days < 0 || in.Days > 3660 {
 		return listDatesOut{}, &engine.InvalidError{Reason: "days must be between 1 and 3660"}
 	}
@@ -120,19 +120,19 @@ func (t *tools) listDates(ctx context.Context, in listDatesIn) (listDatesOut, er
 	if days == 0 {
 		days = 90
 	}
-	settings, err := t.e.Settings(ctx)
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return listDatesOut{}, err
 	}
 	var views []engine.ReminderView
 	if in.IncludeInactive {
-		if views, err = t.e.Reminders(ctx, t.lang); err != nil {
+		if views, err = o.e.Reminders(ctx, c.Lang); err != nil {
 			return listDatesOut{}, err
 		}
-	} else if views, err = t.datesWithin(ctx, days); err != nil {
+	} else if views, err = o.datesWithin(ctx, c, days); err != nil {
 		return listDatesOut{}, err
 	}
-	now := t.e.Now()
+	now := o.e.Now()
 	out := listDatesOut{
 		Context: Context{Now: now.UTC(), Timezone: settings.Timezone},
 		Today:   recur.DateOf(now.In(settings.Location())).String(), Dates: []Date{},
@@ -140,7 +140,7 @@ func (t *tools) listDates(ctx context.Context, in listDatesIn) (listDatesOut, er
 	query := strings.ToLower(strings.TrimSpace(in.Query))
 	for _, v := range views {
 		if query == "" || strings.Contains(strings.ToLower(v.Title), query) {
-			out.Dates = append(out.Dates, t.dateOf(v))
+			out.Dates = append(out.Dates, o.dateOf(c, v))
 		}
 	}
 	return out, nil
@@ -197,17 +197,17 @@ type getSpendOut struct {
 	Unconverted []string     `json:"unconverted" jsonschema:"currencies with no exchange rate, which are therefore not in the totals"`
 }
 
-func (t *tools) getSpend(ctx context.Context, in getSpendIn) (getSpendOut, error) {
-	spend, err := t.e.Spend(ctx, strings.TrimSpace(in.Month), t.lang)
+func (o *Ops) getSpend(ctx context.Context, c *Call, in getSpendIn) (getSpendOut, error) {
+	spend, err := o.e.Spend(ctx, strings.TrimSpace(in.Month), c.Lang)
 	if err != nil {
 		return getSpendOut{}, err
 	}
-	settings, err := t.e.Settings(ctx)
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return getSpendOut{}, err
 	}
 	out := getSpendOut{
-		Context: Context{Now: t.e.Now().UTC(), Timezone: settings.Timezone},
+		Context: Context{Now: o.e.Now().UTC(), Timezone: settings.Timezone},
 		Month:   spend.Month, Base: spend.Base, IsCurrent: spend.IsCurrent,
 		Total: round2(spend.Total), Projected: round2(spend.Projected),
 		Renewals: round2(spend.Fixed), Rows: []spendRow{}, RenewalRows: []renewalRow{}, Unconverted: spend.Unconverted,
@@ -236,7 +236,7 @@ func (t *tools) getSpend(ctx context.Context, in getSpendIn) (getSpendOut, error
 	return out, nil
 }
 
-type listActivityIn struct {
+type listIncidentsIn struct {
 	State       string `json:"state,omitempty" jsonschema:"open or resolved; both when omitted"`
 	SubjectType string `json:"subject_type,omitempty" jsonschema:"only incidents about this kind of thing: meter, account, reminder or channel"`
 	SubjectID   string `json:"subject_id,omitempty" jsonschema:"only incidents about this one thing, by id"`
@@ -244,22 +244,22 @@ type listActivityIn struct {
 	Before      string `json:"before,omitempty" jsonschema:"page backwards: only incidents opened before this moment, RFC 3339 — the opened_at of the last one you have"`
 }
 
-type listActivityOut struct {
+type listIncidentsOut struct {
 	Context
 	Incidents []Incident `json:"incidents"`
 }
 
-func (t *tools) listActivity(ctx context.Context, in listActivityIn) (listActivityOut, error) {
+func (o *Ops) listIncidents(ctx context.Context, c *Call, in listIncidentsIn) (listIncidentsOut, error) {
 	if in.State != "" && in.State != core.StateOpen && in.State != core.StateResolved {
-		return listActivityOut{}, &engine.InvalidError{Reason: "state must be open or resolved"}
+		return listIncidentsOut{}, &engine.InvalidError{Reason: "state must be open or resolved"}
 	}
 	switch in.SubjectType {
 	case "", core.SubjectMeter, core.SubjectAccount, core.SubjectReminder, core.SubjectChannel:
 	default:
-		return listActivityOut{}, &engine.InvalidError{Reason: "subject_type must be meter, account, reminder or channel"}
+		return listIncidentsOut{}, &engine.InvalidError{Reason: "subject_type must be meter, account, reminder or channel"}
 	}
 	if in.Limit < 0 || in.Limit > 500 {
-		return listActivityOut{}, &engine.InvalidError{Reason: "limit must be between 1 and 500"}
+		return listIncidentsOut{}, &engine.InvalidError{Reason: "limit must be between 1 and 500"}
 	}
 	limit := in.Limit
 	if limit == 0 {
@@ -269,19 +269,19 @@ func (t *tools) listActivity(ctx context.Context, in listActivityIn) (listActivi
 	if in.Before != "" {
 		before, err := time.Parse(time.RFC3339, in.Before)
 		if err != nil {
-			return listActivityOut{}, &engine.InvalidError{Reason: "before must be an RFC 3339 time"}
+			return listIncidentsOut{}, &engine.InvalidError{Reason: "before must be an RFC 3339 time"}
 		}
 		filter.Before = before
 	}
-	settings, err := t.e.Settings(ctx)
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
-		return listActivityOut{}, err
+		return listIncidentsOut{}, err
 	}
-	views, err := t.e.Incidents(ctx, filter, t.lang)
+	views, err := o.e.Incidents(ctx, filter, c.Lang)
 	if err != nil {
-		return listActivityOut{}, err
+		return listIncidentsOut{}, err
 	}
-	out := listActivityOut{Context: t.contextOf(settings), Incidents: []Incident{}}
+	out := listIncidentsOut{Context: o.contextOf(c, settings), Incidents: []Incident{}}
 	for _, v := range views {
 		out.Incidents = append(out.Incidents, incidentOf(v))
 	}

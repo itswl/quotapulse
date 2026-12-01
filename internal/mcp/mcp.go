@@ -1,21 +1,22 @@
-// Package mcp lets an AI agent use QuotaPulse the way a person does from the
-// dashboard: ask what needs attention, check headroom before a large job,
-// add and change dates — and, with an admin token, manage accounts, meters,
-// channels, tokens, settings and backups.
+// Package mcp is QuotaPulse's door for AI agents: the Model Context Protocol
+// over streamable HTTP.
 //
-// Every tool goes through the same engine calls as the dashboard, under the
-// scopes of the token that was presented. The tools are shaped for reading
-// by a model rather than around the database: an agent that calls
-// `attention` first knows what matters, and one that calls `list_meters`
-// before a large job knows which account can take it. There is nothing an
-// agent can do here that the token's owner could not do with curl.
+// It holds no tools of its own. Every operation in the catalog (internal/ops)
+// is a tool here, named, described and annotated as the catalog has it, and
+// a call goes through the same dispatcher as the dashboard's: the same
+// grants, the same transaction, the same log. An agent is offered what its
+// grants allow; a tool it may only propose says so, and calling it asks the
+// person. The skill — how to work QuotaPulse as an agent — is served beside
+// the tools.
 package mcp
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -23,68 +24,51 @@ import (
 	"github.com/itswl/quotapulse/internal/api"
 	"github.com/itswl/quotapulse/internal/buildinfo"
 	"github.com/itswl/quotapulse/internal/core"
-	"github.com/itswl/quotapulse/internal/engine"
-	"github.com/itswl/quotapulse/internal/runtime"
-	"github.com/itswl/quotapulse/internal/store"
+	"github.com/itswl/quotapulse/internal/ops"
 )
 
-const instructions = `QuotaPulse watches things that run out (meters: prepaid balances, quotas that reset, running totals of spend) and things that come due (dates: renewals, birthdays, expiries).
+const instructions = `QuotaPulse watches what runs out (meters: prepaid balances, quotas that reset, running totals of spend) and what comes due (dates: renewals, birthdays, expiries). You work it beside a person, who sees what you do and why.
 
-Start with "attention": it lists what is open right now and what is coming up.
-Before starting work that will consume a lot of an API or a plan, call "list_meters" and read "headroom" for the account you intend to use; prefer one that says "ok".
+Start with "whoami": it says what you may do directly and what only by proposal, and whether you answer first for new incidents. "inbox" is what is yours to handle; "attention" is the state of things; "changes" with wait sleeps until something happens, and is the way to wait for work.
+To handle an incident: "get_incident" shows its timeline and what you can do about it. Act, then "acknowledge" it with a reason saying what you did — or, when you cannot or should not finish it, "hand_over" to the person with a note: they are told at once. "note_incident" leaves word for whoever looks next.
+Every change takes a reason: it is written to the log the person reads. A change that only touches QuotaPulse takes dry_run: true to rehearse it — it runs, reports what it would change and which incidents it would open, and is undone. A change you may only propose becomes a proposal the person approves or rejects; its outcome arrives in your inbox and in changes.
+Before a large job on a metered API, call "list_meters" and read headroom for the account you intend to use; prefer one that says "ok".
 Amounts are in each meter's own unit — a currency code, "%", or a label such as "calls". Never add amounts across different units.
-Times are RFC 3339 in UTC; dates are YYYY-MM-DD in the user's time zone, which every result names.
-Tools that change something exist only if the token allows it. With an admin token there are also tools for accounts, meters, notification channels, tokens, settings, export and backup; one that deletes something says so in its description.
-The "quotapulse" skill carries the workflow for longer tasks: load it before one that is not a single call. A client with the Skills extension lists it; any client can read skill://quotapulse/SKILL.md, and the references under skill://quotapulse/, as resources.`
-
-var schemas = sdk.NewSchemaCache()
-
-// Option adds what a few tools need beyond the engine.
-type Option func(*tools)
-
-// WithRunner gives get_system the state of the background loops and lets
-// backup_now write a database backup. Without it both say they are not
-// available here.
-func WithRunner(r *runtime.Runner) Option {
-	return func(t *tools) { t.runner = r }
-}
-
-// WithDemo marks the instance as running on generated data, which
-// get_system reports.
-func WithDemo(yes bool) Option {
-	return func(t *tools) { t.demo = yes }
-}
+Times are RFC 3339 in UTC; dates are YYYY-MM-DD in the person's time zone, which every result names.
+The "quotapulse" skill carries the whole workflow: load it before anything that is not a single call. A client with the Skills extension lists it; any client can read skill://quotapulse/SKILL.md, and the references under skill://quotapulse/, as resources.`
 
 // Handler serves MCP over streamable HTTP. It expects to be mounted behind
-// the API's token check: each request carries the scopes of its token, and
-// the tools offered are decided from them.
+// the API's key check, which puts the calling agent in the request's
+// context; the tools offered are decided from its grants.
 //
 // A request may name its language as the HTTP API's requests do, with
 // ?lang=zh or an X-QuotaPulse-Lang header: what the tools then say in words
-// — headlines, summaries, a rule in words — is written in it. A client that
-// asks for nothing is answered in English.
-func Handler(e *engine.Engine, log *slog.Logger, opts ...Option) http.Handler {
+// is written in it. A client that asks for nothing is answered in English.
+func Handler(o *ops.Ops, log *slog.Logger) http.Handler {
 	if log == nil {
 		log = slog.Default()
 	}
 	protocol := protocolLogger(log)
 	return sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
-		name, allows := api.PrincipalScopes(r.Context())
-		t := &tools{e: e, log: log, protocol: protocol, caller: name, allows: allows, lang: "en"}
-		if asked := api.LanguageOf(r); asked != "" {
-			t.lang = asked
+		p, ok := ops.PrincipalOf(r.Context())
+		if !ok {
+			// Unreachable behind the key check; offer nothing rather than
+			// everything if it is ever mounted without one.
+			p = ops.Principal{Actor: core.Actor{Kind: core.ActorAgent, ID: "anonymous", Name: "anonymous"}, Agent: &core.Agent{}}
 		}
-		for _, opt := range opts {
-			opt(t)
+		p.Actor.Via = core.ViaMCP
+		lang := api.LanguageOf(r)
+		if lang == "" {
+			lang = "en"
 		}
-		return newServer(t)
+		return newServer(o, p, lang, log, protocol)
 	}, &sdk.StreamableHTTPOptions{
 		// Stateless: every request stands alone, so any replica — or a
 		// restart — can answer it.
 		Stateless: true, JSONResponse: true, Logger: protocol,
 		// The SDK refuses requests that arrive on loopback with a foreign
 		// Host header, to protect unauthenticated local servers from DNS
-		// rebinding. This endpoint only accepts a bearer token — nothing a
+		// rebinding. This endpoint only accepts a bearer key — nothing a
 		// browser sends on its own — and that check would break the common
 		// setup of a reverse proxy on the same machine.
 		DisableLocalhostProtection: true,
@@ -120,181 +104,97 @@ func (h atLeast) WithGroup(name string) slog.Handler {
 	return atLeast{Handler: h.Handler.WithGroup(name), level: h.level}
 }
 
-type tools struct {
-	e   *engine.Engine
-	log *slog.Logger
-	// protocol is the logger handed to the protocol library.
-	protocol *slog.Logger
-	caller   string
-	allows   func(scope string) bool
-	// runner runs the background loops; nil when there is none, which
-	// leaves get_system without their state and backup_now unavailable.
-	runner *runtime.Runner
-	demo   bool
-	// lang is what the request asked for, zh or en, in its query
-	// (?lang=zh) or its X-QuotaPulse-Lang header. Everything a result says
-	// in words is written in it; English when it asked for nothing.
-	lang string
-}
-
-func newServer(t *tools) *sdk.Server {
-	options := &sdk.ServerOptions{Instructions: instructions, Logger: t.protocol, SchemaCache: schemas}
-	// The skill goes with the read tools: it is guidance for using them, and
-	// a token that cannot read cannot use it either. An extension has to be
+func newServer(o *ops.Ops, p ops.Principal, lang string, log, protocol *slog.Logger) *sdk.Server {
+	options := &sdk.ServerOptions{Instructions: instructions, Logger: protocol}
+	// The skill goes with reading: it is guidance for the tools, and an
+	// agent that cannot read cannot use it either. An extension has to be
 	// declared before the server exists, so the skill is loaded first.
 	var skill *servedSkill
-	if t.allows(core.ScopeRead) {
+	if p.Allows(core.ScopeRead) {
 		var err error
 		if skill, err = loadSkill(); err != nil {
-			t.log.Error("the skill is not offered", "error", err)
+			log.Error("the skill is not offered", "error", err)
 		}
 	}
 	if skill != nil {
 		options.Capabilities = &sdk.ServerCapabilities{}
 		skill.declare(options.Capabilities)
 	}
-	server := sdk.NewServer(
-		&sdk.Implementation{Name: "quotapulse", Title: "QuotaPulse", Version: buildinfo.Version},
-		options,
-	)
+	server := sdk.NewServer(&sdk.Implementation{Name: "quotapulse", Title: "QuotaPulse", Version: buildinfo.Version}, options)
 	if skill != nil {
 		if err := skill.serve(server); err != nil {
-			t.log.Error("the skill is not offered", "error", err)
+			log.Error("the skill is not offered", "error", err)
 		}
 	}
-	if t.allows(core.ScopeRead) {
-		add(t, server, readOnly("attention", "What needs attention",
-			"What is open right now and what is coming up. Call this first. Returns the overall status, every open incident with a plain-language headline, the dates inside the look-ahead window, and whether notifications are muted."),
-			t.attention)
-		add(t, server, readOnly("list_meters", "Meters and headroom",
-			"Every balance, quota and spend counter with its current value, forecast and a one-word headroom verdict (ok, low, exhausted, unknown). Use it before a large job to pick an account that can take it."),
-			t.listMeters)
-		add(t, server, readOnly("get_meter", "One meter in detail",
-			"A meter's forecast, rules, open incidents, recent daily spend and top-ups. Identify it by id, or by name as shown in list_meters."),
-			t.getMeter)
-		add(t, server, readOnly("list_dates", "Upcoming dates",
-			"Renewals, birthdays, anniversaries and expiries, soonest first, with how many days are left and when they remind. Lunar dates are already converted."),
-			t.listDates)
-		add(t, server, readOnly("get_spend", "Spend for a month",
-			"What the meters burned in a calendar month, converted to the base currency where a rate is known, day by day, with the month-end projection, the renewals that fall in the month and the totals of the months before."),
-			t.getSpend)
-		add(t, server, readOnly("list_activity", "Incident history",
-			"Past and present incidents, newest first: what happened, when it opened and when it was resolved. Filter by state or by the thing it is about, and page back through a long history."),
-			t.listActivity)
-		add(t, server, readOnly("list_accounts", "Accounts",
-			"The accounts that are read from their platforms: which provider, how often, whether the last read succeeded and why not, and the credential as the dashboard shows it, secrets masked."),
-			t.listAccounts)
-		add(t, server, readOnly("get_settings", "Settings",
-			"The user's settings: time zone, language, base currency and exchange rates, how often accounts are read, reminder time, quiet hours, the digest, retention and more."),
-			t.getSettings)
-		add(t, server, readOnly("preview_date", "Where a rule lands",
-			"Show where a date's rule would land, without saving anything: the next occurrence, the three after it and, for a lunar rule, the lunar date. Takes the same rule fields as add_date. Use it to check a rule before adding it."),
-			t.previewDate)
-		add(t, server, readOnly("list_deliveries", "Notification log",
-			"The messages QuotaPulse sent, or tried to send, newest first: which incident, which channel, whether it went, and the error when it did not. This is where to look when someone was not notified."),
-			t.listDeliveries)
-		add(t, server, readOnly("list_channel_types", "Kinds of notification channel",
-			"Every kind of channel that can be created, with the settings each one needs."),
-			t.listChannelTypes)
-		add(t, server, readOnly("list_providers", "Providers",
-			"Every provider an account can be read through: the built-in catalog and the user's own definitions, with the credential fields each one needs."),
-			t.listProviders)
-	}
-	if t.allows(core.ScopeAct) {
-		add(t, server, changing("add_date", "Add a date",
-			"Add a reminder for a renewal, birthday, anniversary, holiday, expiry or anything else with a date. Supports weekly, monthly, yearly and one-off dates, and the lunar calendar for monthly and yearly ones.", false),
-			t.addDate)
-		add(t, server, changing("update_date", "Change a date",
-			"Change a date's title, kind, rule, reminder days, amount, group, notes or whether it is enabled. Send only what should change; everything else is left as it is.", false),
-			t.updateDate)
-		add(t, server, changing("complete_date", "Mark a date as done",
-			"Mark the upcoming occurrence of a date as dealt with — paid, renewed, celebrated. Its reminders stop and it moves on to the next occurrence.", true),
-			t.completeDate)
-		add(t, server, changing("reopen_date", "Take back a done mark",
-			"Take back the last \"done\" mark on a date, so the occurrence it covered is upcoming again.", true),
-			t.reopenDate)
-		add(t, server, changing("snooze_date", "Hold back a date's reminders",
-			"Hold back a date's reminders until after a day. The date still shows as upcoming.", true),
-			t.snoozeDate)
-		add(t, server, changing("unsnooze_date", "Wake a date up",
-			"Stop holding back a date's reminders.", true),
-			t.unsnoozeDate)
-		add(t, server, destructive("delete_date", "Delete a date",
-			"Delete a date and its reminders for good. To silence it for a while, snooze it; to switch it off without losing it, disable it with update_date."),
-			t.deleteDate)
-		add(t, server, changing("mute_meter", "Mute a meter",
-			"Hold back notifications about a meter until a moment. Its incidents keep opening and resolving.", true),
-			t.muteMeter)
-		add(t, server, changing("unmute_meter", "Unmute a meter",
-			"Stop holding back a meter's notifications.", true),
-			t.unmuteMeter)
-		add(t, server, changing("acknowledge", "Acknowledge an incident",
-			"Acknowledge an open incident: it stays open until its cause is gone, but stops repeating its notification.", true),
-			t.acknowledge)
-		add(t, server, changing("unacknowledge", "Take back an acknowledgement",
-			"Take back an acknowledgement: the incident repeats its notification again.", true),
-			t.unacknowledge)
-		add(t, server, changing("sample_now", "Read accounts now",
-			"Ask for a fresh reading of one account, or of all of them, instead of waiting for the schedule. The reading arrives within seconds; call list_meters again to see it.", true),
-			t.sampleNow)
-	}
-	if t.allows(core.ScopeIngest) {
-		add(t, server, changing("record_reading", "Report a reading",
-			"Report the current value of something QuotaPulse cannot read itself: what a local tool has cost so far (kind counter), a balance or a quota. The first reading for a new meter must say its kind.", false),
-			t.recordReading)
-		add(t, server, changing("record_readings", "Report several readings",
-			"Report up to 500 readings at once, each in the shape record_reading takes.", false),
-			t.recordReadings)
-	}
-	if t.allows(core.ScopeAdmin) {
-		addAdminTools(t, server)
+	for _, op := range o.For(p) {
+		server.AddTool(ToolOf(op, p.GrantFor(op)), handler(o, op, p, lang, log))
 	}
 	return server
 }
 
-func readOnly(name, title, description string) *sdk.Tool {
+// ToolOf is an operation as an MCP tool, for a caller with a grant.
+func ToolOf(op *ops.Op, grant ops.Grant) *sdk.Tool {
 	no := false
-	return &sdk.Tool{Name: name, Title: title, Description: description, Annotations: &sdk.ToolAnnotations{
-		Title: title, ReadOnlyHint: true, IdempotentHint: true, DestructiveHint: &no, OpenWorldHint: &no,
-	}}
+	description := op.Summary
+	if grant == ops.ByProposal {
+		description += " You may only propose this: calling it asks the person, and nothing changes until they approve."
+	}
+	annotations := &sdk.ToolAnnotations{
+		Title: op.Title, ReadOnlyHint: !op.Writes(), IdempotentHint: op.Idempotent, OpenWorldHint: &no,
+	}
+	if op.Writes() {
+		destroys := op.Effect == ops.Destroys
+		annotations.DestructiveHint = &destroys
+	}
+	tool := &sdk.Tool{Name: op.Name, Title: op.Title, Description: description, InputSchema: op.InputSchema(), Annotations: annotations}
+	if schema := op.OutputSchema(); schema != nil {
+		tool.OutputSchema = schema
+	}
+	return tool
 }
 
-func changing(name, title, description string, idempotent bool) *sdk.Tool {
-	no := false
-	return &sdk.Tool{Name: name, Title: title, Description: description, Annotations: &sdk.ToolAnnotations{
-		Title: title, IdempotentHint: idempotent, DestructiveHint: &no, OpenWorldHint: &no,
-	}}
-}
-
-// destructive marks a tool that removes something for good, so a client can
-// ask before calling it. Calling it a second time fails with \"no such
-// thing\", so it is not idempotent either.
-func destructive(name, title, description string) *sdk.Tool {
-	yes, no := true, false
-	return &sdk.Tool{Name: name, Title: title, Description: description, Annotations: &sdk.ToolAnnotations{
-		Title: title, IdempotentHint: false, DestructiveHint: &yes, OpenWorldHint: &no,
-	}}
-}
-
-// add registers a tool. A failure the caller can fix comes back as a tool
-// error with the engine's own sentence; anything else is logged and reported
-// without its details.
-func add[In, Out any](t *tools, server *sdk.Server, tool *sdk.Tool, handle func(context.Context, In) (Out, error)) {
-	sdk.AddTool(server, tool, func(ctx context.Context, _ *sdk.CallToolRequest, in In) (*sdk.CallToolResult, Out, error) {
+// handler calls an operation for a tool call. A refusal comes back as a tool
+// error carrying the reason and what to do instead — something the model
+// reads and acts on — never as a protocol failure.
+func handler(o *ops.Ops, op *ops.Op, p ops.Principal, lang string, log *slog.Logger) sdk.ToolHandler {
+	return func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 		started := time.Now()
-		out, err := handle(ctx, in)
-		t.log.Info("mcp tool call", "caller", t.caller, "tool", tool.Name,
-			"duration_ms", time.Since(started).Milliseconds(), "ok", err == nil)
-		switch {
-		case err == nil:
-			return nil, out, nil
-		case engine.IsInvalid(err):
-			return nil, out, err
-		case errors.Is(err, store.ErrNotFound):
-			return nil, out, errors.New("there is no such thing; check the id or name")
-		default:
-			t.log.Error("mcp tool failed", "tool", tool.Name, "error", err)
-			return nil, out, errors.New("QuotaPulse could not answer that right now")
+		var input json.RawMessage
+		if req.Params != nil {
+			input = req.Params.Arguments
 		}
-	})
+		result, err := o.Do(ctx, p, op.Name, input, ops.Options{Lang: lang})
+		log.Info("mcp tool call", "caller", p.Actor.Name, "tool", op.Name,
+			"duration_ms", time.Since(started).Milliseconds(), "ok", err == nil, "outcome", result.Outcome)
+		if err != nil {
+			e := ops.AsError(err, log)
+			return &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: refusal(e)}}}, nil
+		}
+		raw, err := json.Marshal(result.Output)
+		if err != nil {
+			return nil, fmt.Errorf("encoding the answer: %w", err)
+		}
+		return &sdk.CallToolResult{
+			Content:           []sdk.Content{&sdk.TextContent{Text: string(raw)}},
+			StructuredContent: json.RawMessage(raw),
+		}, nil
+	}
+}
+
+// refusal is an error as the model reads it: what went wrong, what to do,
+// and the candidates when a name was ambiguous.
+func refusal(e *ops.Error) string {
+	var b strings.Builder
+	b.WriteString(e.Message)
+	if e.Hint != "" {
+		b.WriteString(". ")
+		b.WriteString(e.Hint)
+	}
+	if len(e.Matches) > 0 {
+		b.WriteString(". Candidates:")
+		for _, m := range e.Matches {
+			fmt.Fprintf(&b, " %s (%s);", m.Name, m.ID)
+		}
+	}
+	return b.String()
 }

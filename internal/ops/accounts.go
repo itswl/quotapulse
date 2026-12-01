@@ -1,4 +1,4 @@
-package mcp
+package ops
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/itswl/quotapulse/internal/core"
 	"github.com/itswl/quotapulse/internal/engine"
 )
 
@@ -57,12 +58,12 @@ func accountOf(v engine.AccountView) account {
 }
 
 // findAccount resolves an id, or a name that matches exactly one account.
-func (t *tools) findAccount(ctx context.Context, ref string) (engine.AccountView, error) {
+func (o *Ops) lookupAccount(ctx context.Context, c *Call, ref string) (engine.AccountView, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return engine.AccountView{}, &engine.InvalidError{Reason: "account is required: an id or a name from list_accounts"}
 	}
-	accounts, err := t.e.Accounts(ctx, t.lang)
+	accounts, err := o.e.Accounts(ctx, c.Lang)
 	if err != nil {
 		return engine.AccountView{}, err
 	}
@@ -79,9 +80,13 @@ func (t *tools) findAccount(ctx context.Context, ref string) (engine.AccountView
 	case 1:
 		return matches[0], nil
 	case 0:
-		return engine.AccountView{}, &engine.InvalidError{Reason: fmt.Sprintf("no account is called %q; see list_accounts", ref)}
+		return engine.AccountView{}, notFound("account", ref, "see list_accounts")
 	}
-	return engine.AccountView{}, &engine.InvalidError{Reason: fmt.Sprintf("%d accounts are called %q; use the id", len(matches), ref)}
+	err = &Error{Code: CodeAmbiguous, Status: 409, Message: fmt.Sprintf("%d accounts match %q", len(matches), ref), Hint: "use the id"}
+	for _, a := range matches {
+		err.(*Error).Matches = append(err.(*Error).Matches, Match{ID: a.ID, Name: a.Name})
+	}
+	return engine.AccountView{}, err
 }
 
 type listAccountsIn struct {
@@ -93,17 +98,17 @@ type listAccountsOut struct {
 	Accounts []account `json:"accounts"`
 }
 
-func (t *tools) listAccounts(ctx context.Context, in listAccountsIn) (listAccountsOut, error) {
-	views, err := t.e.Accounts(ctx, t.lang)
+func (o *Ops) listAccounts(ctx context.Context, c *Call, in listAccountsIn) (listAccountsOut, error) {
+	views, err := o.e.Accounts(ctx, c.Lang)
 	if err != nil {
 		return listAccountsOut{}, err
 	}
-	settings, err := t.e.Settings(ctx)
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return listAccountsOut{}, err
 	}
 	query := strings.ToLower(strings.TrimSpace(in.Query))
-	out := listAccountsOut{Context: t.contextOf(settings), Accounts: []account{}}
+	out := listAccountsOut{Context: o.contextOf(c, settings), Accounts: []account{}}
 	for _, v := range views {
 		a := accountOf(v)
 		if query == "" || strings.Contains(strings.ToLower(a.Name+" "+a.Provider+" "+a.ProviderName+" "+a.Group), query) {
@@ -118,12 +123,12 @@ type accountOut struct {
 	Account account `json:"account"`
 }
 
-func (t *tools) accountResult(ctx context.Context, view engine.AccountView) (accountOut, error) {
-	settings, err := t.e.Settings(ctx)
+func (o *Ops) accountResult(ctx context.Context, c *Call, view engine.AccountView) (accountOut, error) {
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return accountOut{}, err
 	}
-	return accountOut{Context: t.contextOf(settings), Account: accountOf(view)}, nil
+	return accountOut{Context: o.contextOf(c, settings), Account: accountOf(view)}, nil
 }
 
 // ---------- admin ----------
@@ -137,7 +142,7 @@ type addAccountIn struct {
 	Enabled         *bool             `json:"enabled,omitempty" jsonschema:"a disabled account is not read; the default is enabled"`
 }
 
-func (t *tools) addAccount(ctx context.Context, in addAccountIn) (accountOut, error) {
+func (o *Ops) addAccount(ctx context.Context, c *Call, in addAccountIn) (accountOut, error) {
 	input := engine.AccountInput{Name: &in.Name, Provider: &in.Provider, Credential: in.Credential, Enabled: in.Enabled}
 	if in.Group != "" {
 		input.Group = &in.Group
@@ -145,11 +150,12 @@ func (t *tools) addAccount(ctx context.Context, in addAccountIn) (accountOut, er
 	if in.IntervalSeconds != 0 {
 		input.Interval = &in.IntervalSeconds
 	}
-	view, err := t.e.CreateAccount(ctx, input, t.lang)
+	view, err := o.e.CreateAccount(ctx, input, c.Lang)
 	if err != nil {
 		return accountOut{}, err
 	}
-	return t.accountResult(ctx, view)
+	c.About(core.SubjectAccount, view.ID, view.Name)
+	return o.accountResult(ctx, c, view)
 }
 
 // updateAccountIn edits an account. A field left out keeps its value.
@@ -163,31 +169,31 @@ type updateAccountIn struct {
 	Enabled         *bool             `json:"enabled,omitempty"`
 }
 
-func (t *tools) updateAccount(ctx context.Context, in updateAccountIn) (accountOut, error) {
-	view, err := t.findAccount(ctx, in.Account)
+func (o *Ops) updateAccount(ctx context.Context, c *Call, in updateAccountIn) (accountOut, error) {
+	view, err := o.findAccount(ctx, c, in.Account)
 	if err != nil {
 		return accountOut{}, err
 	}
-	updated, err := t.e.UpdateAccount(ctx, view.ID, engine.AccountInput{
+	updated, err := o.e.UpdateAccount(ctx, view.ID, engine.AccountInput{
 		Name: in.Name, Provider: in.Provider, Credential: in.Credential,
 		Group: in.Group, Interval: in.IntervalSeconds, Enabled: in.Enabled,
-	}, t.lang)
+	}, c.Lang)
 	if err != nil {
 		return accountOut{}, err
 	}
-	return t.accountResult(ctx, updated)
+	return o.accountResult(ctx, c, updated)
 }
 
 type accountRefIn struct {
 	Account string `json:"account" jsonschema:"the account's id, or its name as shown in list_accounts"`
 }
 
-func (t *tools) deleteAccount(ctx context.Context, in accountRefIn) (deletedOut, error) {
-	view, err := t.findAccount(ctx, in.Account)
+func (o *Ops) deleteAccount(ctx context.Context, c *Call, in accountRefIn) (deletedOut, error) {
+	view, err := o.findAccount(ctx, c, in.Account)
 	if err != nil {
 		return deletedOut{}, err
 	}
-	if err := t.e.DeleteAccount(ctx, view.ID); err != nil {
+	if err := o.e.DeleteAccount(ctx, view.ID); err != nil {
 		return deletedOut{}, err
 	}
 	return deletedOut{Deleted: true}, nil
@@ -206,7 +212,7 @@ type testAccountOut struct {
 	engine.TestResult
 }
 
-func (t *tools) testAccount(ctx context.Context, in testAccountIn) (testAccountOut, error) {
+func (o *Ops) testAccount(ctx context.Context, c *Call, in testAccountIn) (testAccountOut, error) {
 	input := engine.TestInput{Provider: strings.TrimSpace(in.Provider), Credential: in.Credential}
 	if input.Provider == "" && in.Definition == nil {
 		return testAccountOut{}, &engine.InvalidError{Reason: "provider or definition is required"}
@@ -219,19 +225,29 @@ func (t *tools) testAccount(ctx context.Context, in testAccountIn) (testAccountO
 		input.Definition = &def
 	}
 	if in.Account != "" {
-		view, err := t.findAccount(ctx, in.Account)
+		view, err := o.findAccount(ctx, c, in.Account)
 		if err != nil {
 			return testAccountOut{}, err
 		}
 		input.AccountID = view.ID
 	}
-	result, err := t.e.TestAccount(ctx, input)
+	result, err := o.e.TestAccount(ctx, input)
 	if err != nil {
 		return testAccountOut{}, err
 	}
-	settings, err := t.e.Settings(ctx)
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return testAccountOut{}, err
 	}
-	return testAccountOut{Context: t.contextOf(settings), TestResult: result}, nil
+	return testAccountOut{Context: o.contextOf(c, settings), TestResult: result}, nil
+}
+
+// findAccount resolves an id, or a name that matches exactly one account, and makes it
+// what the call is about.
+func (o *Ops) findAccount(ctx context.Context, c *Call, ref string) (engine.AccountView, error) {
+	v, err := o.lookupAccount(ctx, c, ref)
+	if err == nil {
+		c.About(core.SubjectAccount, v.ID, v.Name)
+	}
+	return v, err
 }

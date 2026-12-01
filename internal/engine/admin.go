@@ -676,6 +676,9 @@ type ChannelInput struct {
 	Topics      *[]string         `json:"topics"`
 	MinSeverity *string           `json:"min_severity"`
 	Enabled     *bool             `json:"enabled"`
+	// AgentID makes the channel an agent's — how it is woken — or, empty,
+	// a channel people read.
+	AgentID *string `json:"agent_id"`
 }
 
 // ChannelView is a channel as the dashboard shows it, secrets masked.
@@ -716,8 +719,24 @@ func mergeConfig(t notify.Type, stored, typed map[string]string) map[string]stri
 	return out
 }
 
-func (e *Engine) applyChannel(c *core.Channel, in ChannelInput) error {
+func (e *Engine) applyChannel(ctx context.Context, c *core.Channel, in ChannelInput) error {
 	var err error
+	if in.AgentID != nil && *in.AgentID != c.AgentID {
+		if id := strings.TrimSpace(*in.AgentID); id != "" {
+			a, err := e.store.Agent(ctx, id)
+			if errors.Is(err, store.ErrNotFound) {
+				return invalid("there is no agent %q", id)
+			} else if err != nil {
+				return err
+			}
+			if a.Kind != core.AgentKindAgent {
+				return invalid("%s is an integration; only an agent is woken by a channel", a.Name)
+			}
+			c.AgentID = a.ID
+		} else {
+			c.AgentID = ""
+		}
+	}
 	if in.Name != nil {
 		if c.Name, err = cleanName("name", *in.Name); err != nil {
 			return err
@@ -816,7 +835,7 @@ func (e *Engine) CreateChannel(ctx context.Context, in ChannelInput, lang string
 		return ChannelView{}, invalid("a %s channel is created by the browser itself, from the dashboard", t.ID)
 	}
 	c := core.Channel{Topics: append([]string(nil), core.Topics...), MinSeverity: core.Info, Enabled: true}
-	if err := e.applyChannel(&c, in); err != nil {
+	if err := e.applyChannel(ctx, &c, in); err != nil {
 		return ChannelView{}, err
 	}
 	if err := e.store.CreateChannel(ctx, &c, e.now()); err != nil {
@@ -835,7 +854,7 @@ func (e *Engine) UpdateChannel(ctx context.Context, id string, in ChannelInput, 
 	if err != nil {
 		return ChannelView{}, err
 	}
-	if err := e.applyChannel(&c, in); err != nil {
+	if err := e.applyChannel(ctx, &c, in); err != nil {
 		return ChannelView{}, err
 	}
 	if err := e.store.UpdateChannel(ctx, c, e.now()); err != nil {
@@ -859,68 +878,6 @@ func (e *Engine) DeleteChannel(ctx context.Context, id string) error {
 	e.changed(ctx, ChangedSettings)
 	e.changed(ctx, ChangedIncidents)
 	return err
-}
-
-// ---------- tokens ----------
-
-// TokenInput creates a token.
-type TokenInput struct {
-	Name      string     `json:"name"`
-	Scopes    []string   `json:"scopes"`
-	ExpiresAt *time.Time `json:"expires_at"`
-}
-
-// NewToken is a token together with its plaintext, which exists only in
-// this one response.
-type NewToken struct {
-	core.Token
-	Secret string `json:"token"`
-}
-
-// Tokens lists the API tokens.
-func (e *Engine) Tokens(ctx context.Context) ([]core.Token, error) { return e.store.Tokens(ctx) }
-
-// CreateToken mints an API token.
-func (e *Engine) CreateToken(ctx context.Context, in TokenInput) (NewToken, error) {
-	name, err := cleanName("name", in.Name)
-	if err != nil {
-		return NewToken{}, err
-	}
-	scopes := []string{}
-	for _, scope := range core.Scopes { // canonical order, duplicates dropped
-		if slices.Contains(in.Scopes, scope) {
-			scopes = append(scopes, scope)
-		}
-	}
-	for _, scope := range in.Scopes {
-		if !slices.Contains(core.Scopes, scope) {
-			return NewToken{}, invalid("scopes must be among %s", strings.Join(core.Scopes, ", "))
-		}
-	}
-	if len(scopes) == 0 {
-		return NewToken{}, invalid("a token needs at least one scope")
-	}
-	if in.ExpiresAt != nil && !in.ExpiresAt.After(e.now()) {
-		return NewToken{}, invalid("expires_at must be in the future")
-	}
-	token := core.Token{Name: name, Scopes: scopes, ExpiresAt: in.ExpiresAt}
-	plaintext, err := e.store.CreateToken(ctx, &token, e.now())
-	if errors.Is(err, store.ErrConflict) {
-		return NewToken{}, invalid("a token named %q already exists", name)
-	} else if err != nil {
-		return NewToken{}, err
-	}
-	return NewToken{Token: token, Secret: plaintext}, nil
-}
-
-// DeleteToken revokes a token.
-func (e *Engine) DeleteToken(ctx context.Context, id string) error {
-	return e.store.DeleteToken(ctx, id)
-}
-
-// Authenticate resolves an API token.
-func (e *Engine) Authenticate(ctx context.Context, plaintext string) (core.Token, bool) {
-	return e.store.Authenticate(ctx, plaintext, e.now())
 }
 
 // ---------- provider definitions ----------
@@ -995,6 +952,21 @@ func (e *Engine) UpdateSettings(ctx context.Context, s core.Settings) (core.Sett
 	}
 	delete(fx, s.BaseCurrency) // the base is worth exactly one of itself
 	s.FX = fx
+	s.Responder.Agent = strings.TrimSpace(s.Responder.Agent)
+	if s.Responder.Agent != "" {
+		a, err := e.store.Agent(ctx, s.Responder.Agent)
+		if errors.Is(err, store.ErrNotFound) {
+			return s, invalid("responder.agent: there is no agent %q", s.Responder.Agent)
+		} else if err != nil {
+			return s, err
+		}
+		if a.Kind != core.AgentKindAgent || !a.Enabled {
+			return s, invalid("responder.agent: %s cannot answer first: it must be an agent, and switched on", a.Name)
+		}
+		if !a.Allows(core.ScopeAct) {
+			return s, invalid("responder.agent: %s cannot answer first without the act scope: it could not acknowledge or hand anything over", a.Name)
+		}
+	}
 	if err := e.store.SaveSettings(ctx, s); err != nil {
 		return s, invalid("%s", err.Error())
 	}

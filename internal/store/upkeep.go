@@ -9,132 +9,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/itswl/quotapulse/internal/core"
 	"github.com/itswl/quotapulse/internal/provider"
-	"github.com/itswl/quotapulse/internal/secret"
 )
-
-const tokenColumns = `id, name, prefix, scopes, expires_at, last_used_at, created_at`
-
-func scanToken(row interface{ Scan(...any) error }) (core.Token, error) {
-	var (
-		t                 core.Token
-		scopes            string
-		expires, lastUsed sql.NullInt64
-		created           int64
-	)
-	err := row.Scan(&t.ID, &t.Name, &t.Prefix, &scopes, &expires, &lastUsed, &created)
-	if errors.Is(err, sql.ErrNoRows) {
-		return t, ErrNotFound
-	}
-	if err != nil {
-		return t, err
-	}
-	_ = json.Unmarshal([]byte(scopes), &t.Scopes)
-	if t.Scopes == nil {
-		t.Scopes = []string{}
-	}
-	t.ExpiresAt, t.LastUsedAt, t.CreatedAt = timePtr(expires), timePtr(lastUsed), timeOf(created)
-	return t, nil
-}
-
-// Tokens lists every token by name.
-func (s *Store) Tokens(ctx context.Context) ([]core.Token, error) {
-	rows, err := s.q(ctx).QueryContext(ctx, "SELECT "+tokenColumns+" FROM tokens ORDER BY name")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	tokens := []core.Token{}
-	for rows.Next() {
-		t, err := scanToken(rows)
-		if err != nil {
-			return nil, err
-		}
-		tokens = append(tokens, t)
-	}
-	return tokens, rows.Err()
-}
-
-// CreateToken mints a token and returns its plaintext, which is shown once
-// and never stored.
-func (s *Store) CreateToken(ctx context.Context, t *core.Token, now time.Time) (string, error) {
-	plaintext := secret.NewToken()
-	return plaintext, s.ImportToken(ctx, t, plaintext, now)
-}
-
-// ImportToken stores a token whose plaintext is chosen by the caller. A
-// migration uses it so that keys already handed to agents keep working.
-func (s *Store) ImportToken(ctx context.Context, t *core.Token, plaintext string, now time.Time) error {
-	if t.ID == "" {
-		t.ID = core.NewID("tok")
-	}
-	runes := []rune(plaintext)
-	t.Prefix = string(runes[:min(len(runes), 6)]) + "…"
-	t.CreatedAt = now.UTC().Truncate(time.Second)
-	_, err := s.q(ctx).ExecContext(ctx, `INSERT INTO tokens (id, name, hash, prefix, scopes, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Name, secret.HashToken(plaintext), t.Prefix, mustJSON(t.Scopes), unixPtr(t.ExpiresAt), unix(t.CreatedAt))
-	return conflict(err)
-}
-
-// RestoreToken stores a token from its hash alone. A backup carries hashes,
-// never plaintext, and restoring one must leave every issued token working.
-func (s *Store) RestoreToken(ctx context.Context, t *core.Token, hash, prefix string, now time.Time) error {
-	if t.ID == "" {
-		t.ID = core.NewID("tok")
-	}
-	t.Prefix = prefix
-	t.CreatedAt = now.UTC().Truncate(time.Second)
-	_, err := s.q(ctx).ExecContext(ctx, `INSERT INTO tokens (id, name, hash, prefix, scopes, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Name, hash, t.Prefix, mustJSON(t.Scopes), unixPtr(t.ExpiresAt), unix(t.CreatedAt))
-	return conflict(err)
-}
-
-// TokenHashes maps token IDs to their stored hashes, for a backup.
-func (s *Store) TokenHashes(ctx context.Context) (map[string]string, error) {
-	rows, err := s.q(ctx).QueryContext(ctx, "SELECT id, hash FROM tokens")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]string{}
-	for rows.Next() {
-		var id, hash string
-		if err := rows.Scan(&id, &hash); err != nil {
-			return nil, err
-		}
-		out[id] = hash
-	}
-	return out, rows.Err()
-}
-
-// DeleteToken revokes a token.
-func (s *Store) DeleteToken(ctx context.Context, id string) error {
-	return affected(s.q(ctx).ExecContext(ctx, "DELETE FROM tokens WHERE id = ?", id))
-}
-
-// lastUsedGranularity is how stale last_used_at may be. An agent polling
-// every few seconds should not turn every read into a write.
-const lastUsedGranularity = time.Minute
-
-// Authenticate finds the token for a plaintext, if it exists and has not
-// expired, and notes that it was used.
-func (s *Store) Authenticate(ctx context.Context, plaintext string, now time.Time) (core.Token, bool) {
-	if plaintext == "" {
-		return core.Token{}, false
-	}
-	token, err := scanToken(s.q(ctx).QueryRowContext(ctx,
-		"SELECT "+tokenColumns+" FROM tokens WHERE hash = ?", secret.HashToken(plaintext)))
-	if err != nil || token.Expired(now) {
-		return core.Token{}, false
-	}
-	if token.LastUsedAt == nil || now.Sub(*token.LastUsedAt) >= lastUsedGranularity {
-		_, _ = s.q(ctx).ExecContext(ctx, "UPDATE tokens SET last_used_at = ? WHERE id = ?", unix(now), token.ID)
-	}
-	return token, true
-}
 
 // ---------- custom provider definitions ----------
 
@@ -222,8 +98,21 @@ func (s *Store) Prune(ctx context.Context, cutoff time.Time) (int64, error) {
 			"DELETE FROM incidents WHERE state = 'resolved' AND resolved_at < ?", unix(cutoff)); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx,
-			"DELETE FROM deliveries WHERE status != 'pending' AND created_at < ?", unix(cutoff))
+		if _, err := tx.ExecContext(ctx,
+			"DELETE FROM deliveries WHERE status != 'pending' AND created_at < ?", unix(cutoff)); err != nil {
+			return err
+		}
+		// The log goes with what it tells of. Its IDs are never reused, so
+		// an agent whose cursor points into what was pruned reads on from
+		// the oldest entry left.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM events WHERE at < ?", unix(cutoff)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			"DELETE FROM proposals WHERE state != 'pending' AND updated_at < ?", unix(cutoff)); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "DELETE FROM idempotency WHERE created_at < ?", unix(cutoff))
 		return err
 	})
 	return removed, err
@@ -248,6 +137,8 @@ type Stats struct {
 	Reminders  int   `json:"reminders"`
 	Incidents  int   `json:"incidents"`
 	Deliveries int   `json:"deliveries"`
+	Events     int   `json:"events"`
+	Agents     int   `json:"agents"`
 }
 
 // Stats counts what is stored.
@@ -256,8 +147,10 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	err := s.q(ctx).QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM accounts), (SELECT COUNT(*) FROM meters), (SELECT COUNT(*) FROM readings),
 		(SELECT COUNT(*) FROM reminders), (SELECT COUNT(*) FROM incidents), (SELECT COUNT(*) FROM deliveries),
+		(SELECT COUNT(*) FROM events), (SELECT COUNT(*) FROM agents),
 		(SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size())`).
-		Scan(&st.Accounts, &st.Meters, &st.Readings, &st.Reminders, &st.Incidents, &st.Deliveries, &st.Bytes)
+		Scan(&st.Accounts, &st.Meters, &st.Readings, &st.Reminders, &st.Incidents, &st.Deliveries,
+			&st.Events, &st.Agents, &st.Bytes)
 	return st, err
 }
 
@@ -267,6 +160,6 @@ func (s *Store) Empty(ctx context.Context) (bool, error) {
 	var n int
 	err := s.q(ctx).QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM accounts) + (SELECT COUNT(*) FROM reminders) + (SELECT COUNT(*) FROM channels)
-		+ (SELECT COUNT(*) FROM meters) + (SELECT COUNT(*) FROM tokens)`).Scan(&n)
+		+ (SELECT COUNT(*) FROM meters) + (SELECT COUNT(*) FROM agents)`).Scan(&n)
 	return n == 0, err
 }

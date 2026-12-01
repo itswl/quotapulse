@@ -2,7 +2,7 @@
 // arithmetic that rounds them. They are shared by the read tools (reads.go,
 // meters.go) and by the tools that change something (actions.go, dates.go,
 // meters.go), so they live in a file of their own.
-package mcp
+package ops
 
 import (
 	"context"
@@ -22,31 +22,40 @@ type Context struct {
 }
 
 // contextOf is the Context of a result produced now.
-func (t *tools) contextOf(settings core.Settings) Context {
-	return Context{Now: t.e.Now().UTC(), Timezone: settings.Timezone}
+func (o *Ops) contextOf(c *Call, settings core.Settings) Context {
+	return Context{Now: o.e.Now().UTC(), Timezone: settings.Timezone}
 }
 
 // Incident is an open or past condition, told in words.
 type Incident struct {
 	ID           string     `json:"id"`
-	Kind         string     `json:"kind" jsonschema:"level (a meter is running out), budget, stale, failing (an account cannot be read), due (a date is near) or delivery (a notification channel keeps failing)"`
+	Kind         string     `json:"kind" jsonschema:"level (a meter is running out), budget, stale, failing (an account cannot be read), due (a date is near), delivery (a notification channel keeps failing) or approval (an agent asks the person to approve a change)"`
 	Severity     string     `json:"severity" jsonschema:"info, warning or critical"`
 	State        string     `json:"state" jsonschema:"open or resolved"`
 	Headline     string     `json:"headline"`
 	Detail       string     `json:"detail,omitempty"`
-	SubjectType  string     `json:"subject_type" jsonschema:"meter, account, reminder or channel"`
+	SubjectType  string     `json:"subject_type" jsonschema:"meter, account, reminder, channel or proposal"`
 	SubjectID    string     `json:"subject_id"`
 	OpenedAt     time.Time  `json:"opened_at"`
 	ResolvedAt   *time.Time `json:"resolved_at,omitempty"`
 	Acknowledged bool       `json:"acknowledged"`
+	// Who owns it, and who acknowledged it.
+	Assignee *core.Actor `json:"assignee,omitempty" jsonschema:"who owns the incident: the person or an agent; absent while nobody does"`
+	AckedBy  *core.Actor `json:"acknowledged_by,omitempty" jsonschema:"who acknowledged it"`
+	// Proposal is the change asked for, on an approval incident.
+	Proposal string `json:"proposal,omitempty" jsonschema:"on an approval: the proposal waiting for the person"`
 }
 
 func incidentOf(v engine.IncidentView) Incident {
-	return Incident{
+	out := Incident{
 		ID: v.ID, Kind: v.Kind, Severity: string(v.Severity), State: v.State, Headline: v.Headline, Detail: v.Detail,
 		SubjectType: v.SubjectType, SubjectID: v.SubjectID, OpenedAt: v.OpenedAt, ResolvedAt: v.ResolvedAt,
-		Acknowledged: v.AckedAt != nil,
+		Acknowledged: v.AckedAt != nil, Assignee: v.Assignee, AckedBy: v.AckedBy,
 	}
+	if v.Kind == core.IncidentApproval {
+		out.Proposal = v.SubjectID
+	}
+	return out
 }
 
 // schedule is a recurrence rule as an object: the shape the HTTP API uses,
@@ -102,9 +111,9 @@ type Date struct {
 	NotificationsHeld string   `json:"notifications_held_until,omitempty" jsonschema:"reminders are held back until after this day"`
 }
 
-func (t *tools) dateOf(v engine.ReminderView) Date {
+func (o *Ops) dateOf(c *Call, v engine.ReminderView) Date {
 	out := Date{
-		ID: v.ID, Title: v.Title, Kind: v.Kind, Days: v.Days, Ordinal: v.Ordinal, Rule: ruleInWords(v.Rule, i18n.Of(t.lang)),
+		ID: v.ID, Title: v.Title, Kind: v.Kind, Days: v.Days, Ordinal: v.Ordinal, Rule: ruleInWords(v.Rule, i18n.Of(c.Lang)),
 		Schedule: scheduleOf(v.Rule), Amount: v.Amount, Currency: v.Currency, State: v.State, Notes: v.Notes,
 		LeadDays: v.LeadDays, Group: v.Group, Enabled: v.Enabled,
 	}
@@ -341,17 +350,17 @@ type dateOut struct {
 	Date Date `json:"date"`
 }
 
-func (t *tools) dateResult(ctx context.Context, view engine.ReminderView) (dateOut, error) {
-	return t.dated(ctx, t.dateOf(view))
+func (o *Ops) dateResult(ctx context.Context, c *Call, view engine.ReminderView) (dateOut, error) {
+	return o.dated(ctx, c, o.dateOf(c, view))
 }
 
 // dated wraps a date with the moment it describes.
-func (t *tools) dated(ctx context.Context, d Date) (dateOut, error) {
-	settings, err := t.e.Settings(ctx)
+func (o *Ops) dated(ctx context.Context, c *Call, d Date) (dateOut, error) {
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return dateOut{}, err
 	}
-	return dateOut{Context: t.contextOf(settings), Date: d}, nil
+	return dateOut{Context: o.contextOf(c, settings), Date: d}, nil
 }
 
 // ---------- numbers ----------

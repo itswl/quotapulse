@@ -103,7 +103,7 @@ func convert(src source) (bundle.Bundle, error) {
 	c.out = bundle.Bundle{Format: bundle.Format, Version: bundle.Version, ExportedAt: src.now.UTC().Truncate(time.Second), Source: "quotapulse 0.x (legacy import)"}
 	c.settings()
 	c.channel()
-	c.tokens()
+	c.agents()
 	for _, step := range []func() error{c.providers, c.projects, c.usage, c.subscriptions, c.alerts, c.browsers, c.leftBehind} {
 		if err := step(); err != nil {
 			return c.out, err
@@ -113,7 +113,7 @@ func convert(src source) (bundle.Bundle, error) {
 	return c.out, nil
 }
 
-// ---------- settings, channel, tokens: all from the environment ----------
+// ---------- settings, channel, agents: all from the environment ----------
 
 var chineseZones = map[string]bool{
 	"Asia/Shanghai": true, "Asia/Chongqing": true, "Asia/Harbin": true, "Asia/Urumqi": true, "PRC": true,
@@ -215,15 +215,17 @@ func (c *converter) channel() {
 	})
 }
 
-// tokens carries the MCP keys over as they are, so agents that already hold
-// one keep working. The old scopes were all ways of reading.
-func (c *converter) tokens() {
+// agents carries the MCP keys over as they are, each as an agent of its own,
+// so agents that already hold one keep working. The old scopes were all ways
+// of reading.
+func (c *converter) agents() {
 	for _, entry := range strings.Split(c.get("MCP_API_KEYS"), ";") {
 		parts := strings.Split(strings.TrimSpace(entry), ":")
 		if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
 			continue
 		}
-		token := bundle.Token{Name: parts[0], Scopes: []string{core.ScopeRead}, Token: parts[1]}
+		token := bundle.Agent{Name: parts[0], Kind: core.AgentKindAgent, Scopes: []string{core.ScopeRead}, Key: parts[1],
+			Description: "carried over from the 0.x MCP keys"}
 		// name:key:scopes:expiry — and an RFC 3339 expiry has colons of its own.
 		if len(parts) > 3 {
 			expiry := strings.Join(parts[3:], ":")
@@ -238,10 +240,10 @@ func (c *converter) tokens() {
 			c.note("MCP key %q had expired and was not migrated", token.Name)
 			continue
 		}
-		c.out.Tokens = append(c.out.Tokens, token)
+		c.out.Agents = append(c.out.Agents, token)
 	}
-	if len(c.out.Tokens) > 0 {
-		c.note("%d MCP key(s) keep working as read-only API tokens; the MCP tools themselves have new names (start with \"attention\")", len(c.out.Tokens))
+	if len(c.out.Agents) > 0 {
+		c.note("%d MCP key(s) keep working, each as a read-only agent; the MCP tools themselves have new names (start with \"whoami\")", len(c.out.Agents))
 	}
 	if c.get("WEB_API_KEY") != "" {
 		c.note("WEB_API_KEY is replaced by QUOTAPULSE_PASSWORD: set it to the same value to keep signing in with what you know")

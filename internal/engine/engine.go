@@ -38,6 +38,8 @@ type Engine struct {
 	now    func() time.Time
 	mute   bool
 	hub    *Hub
+	// logged wakes whoever waits for the next entry in the log.
+	logged signal
 
 	// mu serializes evaluation and the incident state machine. Fetching —
 	// the slow part — happens outside it.

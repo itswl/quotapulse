@@ -92,7 +92,17 @@ func populate(t *testing.T, e *engine.Engine) {
 		LeadDays: &[]int{2, 0}, Notes: ptr("gift"),
 	}, "en")
 	must(t, err)
-	_, err = e.CreateToken(ctx, engine.TokenInput{Name: "hermes", Scopes: []string{core.ScopeRead}})
+	hermes, err := e.CreateAgent(ctx, engine.AgentInput{Name: ptr("hermes"), Scopes: &[]string{core.ScopeRead, core.ScopeAct},
+		Propose: &[]string{core.ScopeAdmin}, Description: ptr("the coding agent")})
+	must(t, err)
+	// It is woken by its own channel, and answers first.
+	_, err = e.CreateChannel(ctx, engine.ChannelInput{Name: ptr("hermes-hook"), Type: ptr("webhook"), AgentID: &hermes.ID,
+		Config: map[string]string{"url": "https://agent.example/wake"}}, "en")
+	must(t, err)
+	withResponder, err := e.Settings(ctx)
+	must(t, err)
+	withResponder.Responder.Agent = hermes.ID
+	_, err = e.UpdateSettings(ctx, withResponder)
 	must(t, err)
 
 	resolved := now.Add(-time.Hour)
@@ -106,7 +116,7 @@ func populate(t *testing.T, e *engine.Engine) {
 func TestRoundTrip(t *testing.T) {
 	source := newEngine(t)
 	populate(t, source)
-	hermes, _ := source.Tokens(ctx)
+	hermes, _ := source.Agents(ctx)
 
 	exported, err := Export(ctx, source, ExportOptions{Secrets: true, History: true, Source: "test"})
 	must(t, err)
@@ -119,7 +129,7 @@ func TestRoundTrip(t *testing.T) {
 	target := newEngine(t)
 	report, err := Import(ctx, target, parsed, ImportOptions{Settings: true})
 	must(t, err)
-	if got := report.Summary(); got != "1 providers, 1 channels, 1 accounts, 2 meters, 50 readings, 1 reminders, 1 tokens, 1 incidents" {
+	if got := report.Summary(); got != "1 providers, 2 channels, 1 accounts, 2 meters, 50 readings, 1 reminders, 1 agents, 1 incidents" {
 		t.Fatalf("summary = %q, notes = %v", got, report.Notes)
 	}
 
@@ -146,22 +156,34 @@ func TestRoundTrip(t *testing.T) {
 		t.Errorf("pushed = %+v, %v", pushed, err)
 	}
 	channels, _ := st.Channels(ctx)
-	if len(channels) != 1 || channels[0].Config["url"] != "https://hook.example/secret-0001" || channels[0].MinSeverity != core.Warning || len(channels[0].Topics) != 1 {
+	if len(channels) != 2 || channels[1].Config["url"] != "https://hook.example/secret-0001" || channels[1].MinSeverity != core.Warning || len(channels[1].Topics) != 1 {
 		t.Errorf("channels = %+v", channels)
 	}
 	reminders, _ := st.Reminders(ctx)
 	if len(reminders) != 1 || reminders[0].Rule.Since != 1990 || reminders[0].Notes != "gift" || len(reminders[0].LeadDays) != 2 {
 		t.Errorf("reminders = %+v", reminders)
 	}
-	// A token issued before the move still works after it.
-	hashes, _ := source.Store().TokenHashes(ctx)
-	restored, _ := st.TokenHashes(ctx)
+	// A key issued before the move still works after it, under an agent
+	// with the same grants; its channel and its place as the responder
+	// follow it, though its ID is new.
+	hashes, _ := source.Store().AgentHashes(ctx)
+	restored, _ := st.AgentHashes(ctx)
 	found := false
 	for _, hash := range restored {
 		found = found || hash == hashes[hermes[0].ID]
 	}
 	if !found {
-		t.Error("the token's hash did not survive")
+		t.Error("the key's hash did not survive")
+	}
+	agents, _ := st.Agents(ctx)
+	if len(agents) != 1 || agents[0].Description != "the coding agent" || !agents[0].MayPropose(core.ScopeAdmin) || !agents[0].Enabled {
+		t.Fatalf("agents = %+v", agents)
+	}
+	if channels[0].AgentID != agents[0].ID {
+		t.Errorf("the agent's channel lost its agent: %+v", channels[0])
+	}
+	if settings.Responder.Agent != agents[0].ID {
+		t.Errorf("responder = %q, want %q", settings.Responder.Agent, agents[0].ID)
 	}
 	// History comes along, attached to the right meter.
 	closed, _ := st.Incidents(ctx, store.IncidentFilter{State: core.StateResolved})
@@ -175,7 +197,7 @@ func TestRoundTrip(t *testing.T) {
 	if again.Summary() != "1 incidents" && again.Summary() != "nothing new" {
 		t.Errorf("second import = %q", again.Summary())
 	}
-	if again.Skipped["accounts"] != 1 || again.Skipped["meters"] != 2 || again.Skipped["reminders"] != 1 || again.Skipped["tokens"] != 1 || again.Skipped["channels"] != 1 {
+	if again.Skipped["accounts"] != 1 || again.Skipped["meters"] != 2 || again.Skipped["reminders"] != 1 || again.Skipped["agents"] != 1 || again.Skipped["channels"] != 2 {
 		t.Errorf("skipped = %v", again.Skipped)
 	}
 	if stats, _ := st.Stats(ctx); stats.Accounts != 1 || stats.Meters != 2 || stats.Reminders != 1 || stats.Readings != 50 {
@@ -194,7 +216,7 @@ func TestExportWithoutSecretsCarriesNone(t *testing.T) {
 			t.Errorf("a redacted export contains %q", secret)
 		}
 	}
-	if !exported.Redacted() || len(exported.Tokens) != 0 || len(exported.Incidents) != 0 {
+	if !exported.Redacted() || len(exported.Agents) != 0 || exported.Responder != "" || len(exported.Incidents) != 0 {
 		t.Errorf("exported = %+v", exported)
 	}
 	for _, m := range exported.Meters {
@@ -255,7 +277,7 @@ func TestImportIsForgivingAboutWhatItCannotPlace(t *testing.T) {
 		Incidents: []Incident{{SubjectType: core.SubjectMeter, Subject: "Ghost/balance", Kind: core.IncidentLevel, Severity: core.Warning, Title: "x", OpenedAt: now, ResolvedAt: now}},
 	}, ImportOptions{})
 	must(t, err)
-	if got := report.Summary(); got != "1 accounts, 1 meters, 2 readings, 1 reminders, 1 tokens" {
+	if got := report.Summary(); got != "1 accounts, 1 meters, 2 readings, 1 reminders, 1 agents" {
 		t.Fatalf("summary = %q\nnotes = %v", got, report.Notes)
 	}
 	if report.Notes[0] != "the old email scanner has no equivalent" {
@@ -267,7 +289,7 @@ func TestImportIsForgivingAboutWhatItCannotPlace(t *testing.T) {
 		`meter "Ghost/balance": its account is not in the database`,
 		`meter "bad": kind must be`,
 		`reminder "broken"`,
-		`token "nothing"`,
+		`agent "nothing"`,
 		`channel "pigeon": unknown type`,
 		`provider "deepseek": built in`,
 		`provider "bad":`,

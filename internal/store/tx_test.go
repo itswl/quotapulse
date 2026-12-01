@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -102,5 +105,35 @@ func TestNestedOperationsAreSavepoints(t *testing.T) {
 func TestOutsideWithoutATransactionIsTheSameContext(t *testing.T) {
 	if Outside(ctx) != ctx {
 		t.Fatal("Outside changed a context that had no transaction")
+	}
+}
+
+// Every query must go through q(ctx): one that reaches for the pool while an
+// operation holds the write lock waits on it for the whole busy timeout and
+// fails. The few that must stay outside any transaction are named here.
+func TestEveryQueryGoesThroughTheOperationsTransaction(t *testing.T) {
+	allowed := []string{
+		"func (s *Store) Close() error { return s.db.Close() }",
+		`s.db.QueryRowContext(ctx, "PRAGMA user_version")`,
+		"s.db.BeginTx(ctx, nil)",
+		`s.db.ExecContext(ctx, "VACUUM INTO ?", path)`,
+		"return s.db\n",
+	}
+	files, err := filepath.Glob("*.go")
+	must(t, err)
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(file)
+		must(t, err)
+		text := string(raw)
+		for _, ok := range allowed {
+			text = strings.ReplaceAll(text, ok, "")
+		}
+		if i := strings.Index(text, "s.db"); i >= 0 {
+			line := strings.Count(string(raw[:min(len(raw), i)]), "\n") + 1
+			t.Errorf("%s:~%d reaches for the pool instead of q(ctx)", file, line)
+		}
 	}
 }

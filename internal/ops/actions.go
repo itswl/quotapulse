@@ -2,16 +2,18 @@
 // (accounts.go, dates.go, meters.go, notifications.go): adding a date,
 // marking one done, acknowledging an incident, asking for a fresh reading,
 // and reporting readings from outside.
-package mcp
+package ops
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/itswl/quotapulse/internal/core"
 	"github.com/itswl/quotapulse/internal/engine"
 	"github.com/itswl/quotapulse/internal/i18n"
+	"github.com/itswl/quotapulse/internal/recur"
 )
 
 type addDateIn struct {
@@ -32,7 +34,7 @@ type addDateIn struct {
 	_        struct{} `json:"-"`
 }
 
-func (t *tools) addDate(ctx context.Context, in addDateIn) (dateOut, error) {
+func (o *Ops) addDate(ctx context.Context, c *Call, in addDateIn) (dateOut, error) {
 	rule, err := ruleOf(in.Freq, in.Calendar, in.Date, in.Weekday, in.Month, in.Day, in.Interval, in.Since)
 	if err != nil {
 		return dateOut{}, err
@@ -53,52 +55,40 @@ func (t *tools) addDate(ctx context.Context, in addDateIn) (dateOut, error) {
 	if in.Notes != "" {
 		input.Notes = &in.Notes
 	}
-	view, err := t.e.CreateReminder(ctx, input, t.lang)
+	// An agent that retries, or forgot it already added one, should not
+	// leave the person with two reminders for one birthday.
+	existing, err := o.e.Reminders(ctx, c.Lang)
 	if err != nil {
 		return dateOut{}, err
 	}
-	return t.dateResult(ctx, view)
+	for _, r := range existing {
+		if strings.EqualFold(strings.TrimSpace(r.Title), strings.TrimSpace(in.Title)) && sameRule(r.Rule, rule) {
+			return dateOut{}, &Error{Code: CodeConflict, Status: 409, Message: fmt.Sprintf("a date called %q with the same rule already exists", r.Title),
+				Hint: "change that one with update_date (its id is " + r.ID + "), or give this one another title", Matches: []Match{{ID: r.ID, Name: r.Title}}}
+		}
+	}
+	view, err := o.e.CreateReminder(ctx, input, c.Lang)
+	if err != nil {
+		return dateOut{}, err
+	}
+	c.About(core.SubjectReminder, view.ID, view.Title)
+	return o.dateResult(ctx, c, view)
 }
 
 type completeDateIn struct {
 	Date string `json:"date" jsonschema:"the date's id, or its title as shown in list_dates"`
 }
 
-func (t *tools) completeDate(ctx context.Context, in completeDateIn) (dateOut, error) {
-	view, err := t.findDate(ctx, in.Date)
+func (o *Ops) completeDate(ctx context.Context, c *Call, in completeDateIn) (dateOut, error) {
+	view, err := o.findDate(ctx, c, in.Date)
 	if err != nil {
 		return dateOut{}, err
 	}
-	done, err := t.e.CompleteReminder(ctx, view.ID, t.lang)
+	done, err := o.e.CompleteReminder(ctx, view.ID, c.Lang)
 	if err != nil {
 		return dateOut{}, err
 	}
-	return t.dateResult(ctx, done)
-}
-
-type acknowledgeIn struct {
-	IncidentID string `json:"incident_id" jsonschema:"the id of an incident, from attention or list_activity"`
-}
-
-type acknowledgeOut struct {
-	Acknowledged bool   `json:"acknowledged"`
-	Headline     string `json:"headline"`
-}
-
-func (t *tools) acknowledge(ctx context.Context, in acknowledgeIn) (acknowledgeOut, error) {
-	return t.setAcknowledged(ctx, in, true)
-}
-
-func (t *tools) unacknowledge(ctx context.Context, in acknowledgeIn) (acknowledgeOut, error) {
-	return t.setAcknowledged(ctx, in, false)
-}
-
-func (t *tools) setAcknowledged(ctx context.Context, in acknowledgeIn, acked bool) (acknowledgeOut, error) {
-	inc, err := t.e.Ack(ctx, strings.TrimSpace(in.IncidentID), acked)
-	if err != nil {
-		return acknowledgeOut{}, err
-	}
-	return acknowledgeOut{Acknowledged: acked, Headline: inc.Title}, nil
+	return o.dateResult(ctx, c, done)
 }
 
 type sampleNowIn struct {
@@ -109,16 +99,16 @@ type sampleNowOut struct {
 	Requested string `json:"requested" jsonschema:"what will be read"`
 }
 
-func (t *tools) sampleNow(ctx context.Context, in sampleNowIn) (sampleNowOut, error) {
+func (o *Ops) sampleNow(ctx context.Context, c *Call, in sampleNowIn) (sampleNowOut, error) {
 	ref := strings.TrimSpace(in.Account)
 	if ref == "" {
-		return sampleNowOut{Requested: "every account"}, t.e.RequestSample(ctx, "")
+		return sampleNowOut{Requested: "every account"}, o.e.RequestSample(ctx, "")
 	}
-	account, err := t.findAccount(ctx, ref)
+	account, err := o.findAccount(ctx, c, ref)
 	if err != nil {
 		return sampleNowOut{}, err
 	}
-	return sampleNowOut{Requested: account.Name}, t.e.RequestSample(ctx, account.ID)
+	return sampleNowOut{Requested: account.Name}, o.e.RequestSample(ctx, account.ID)
 }
 
 type recordReadingIn struct {
@@ -157,20 +147,20 @@ func (in recordReadingIn) push() (engine.Push, error) {
 	return push, nil
 }
 
-func (t *tools) recordReading(ctx context.Context, in recordReadingIn) (recordReadingOut, error) {
+func (o *Ops) recordReading(ctx context.Context, c *Call, in recordReadingIn) (recordReadingOut, error) {
 	push, err := in.push()
 	if err != nil {
 		return recordReadingOut{}, err
 	}
-	meters, err := t.e.Ingest(ctx, []engine.Push{push})
+	meters, err := o.e.Ingest(ctx, []engine.Push{push})
 	if err != nil {
 		return recordReadingOut{}, err
 	}
-	view, err := t.e.MeterView(ctx, meters[0].ID, t.lang)
+	view, err := o.e.MeterView(ctx, meters[0].ID, c.Lang)
 	if err != nil {
 		return recordReadingOut{}, err
 	}
-	return recordReadingOut{Meter: meterOf(view, i18n.Of(t.lang), t.e.Now())}, nil
+	return recordReadingOut{Meter: meterOf(view, i18n.Of(c.Lang), o.e.Now())}, nil
 }
 
 type recordReadingsIn struct {
@@ -183,7 +173,7 @@ type recordReadingsOut struct {
 	Meters   []Meter `json:"meters" jsonschema:"the meters they belong to, each once"`
 }
 
-func (t *tools) recordReadings(ctx context.Context, in recordReadingsIn) (recordReadingsOut, error) {
+func (o *Ops) recordReadings(ctx context.Context, c *Call, in recordReadingsIn) (recordReadingsOut, error) {
 	if len(in.Readings) == 0 || len(in.Readings) > 500 {
 		return recordReadingsOut{}, &engine.InvalidError{Reason: "give between 1 and 500 readings"}
 	}
@@ -195,22 +185,41 @@ func (t *tools) recordReadings(ctx context.Context, in recordReadingsIn) (record
 		}
 		pushes = append(pushes, push)
 	}
-	meters, err := t.e.Ingest(ctx, pushes)
+	meters, err := o.e.Ingest(ctx, pushes)
 	if err != nil {
 		return recordReadingsOut{}, err
 	}
-	settings, err := t.e.Settings(ctx)
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return recordReadingsOut{}, err
 	}
-	now := t.e.Now()
-	out := recordReadingsOut{Context: t.contextOf(settings), Accepted: len(pushes), Meters: []Meter{}}
+	now := o.e.Now()
+	out := recordReadingsOut{Context: o.contextOf(c, settings), Accepted: len(pushes), Meters: []Meter{}}
 	for _, m := range meters {
-		view, err := t.e.MeterView(ctx, m.ID, t.lang)
+		view, err := o.e.MeterView(ctx, m.ID, c.Lang)
 		if err != nil {
 			return out, err
 		}
-		out.Meters = append(out.Meters, meterOf(view, i18n.Of(t.lang), now))
+		out.Meters = append(out.Meters, meterOf(view, i18n.Of(c.Lang), now))
 	}
 	return out, nil
+}
+
+// sameRule reports whether two rules land on the same days.
+func sameRule(a, b recur.Rule) bool {
+	da, db := "", ""
+	if a.Date != nil {
+		da = a.Date.String()
+	}
+	if b.Date != nil {
+		db = b.Date.String()
+	}
+	norm := func(c string) string {
+		if c == "" {
+			return recur.Solar
+		}
+		return c
+	}
+	return a.Freq == b.Freq && norm(a.Calendar) == norm(b.Calendar) && da == db && a.Weekday == b.Weekday &&
+		a.Month == b.Month && a.Day == b.Day && max(a.Interval, 1) == max(b.Interval, 1)
 }

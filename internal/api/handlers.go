@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"github.com/itswl/quotapulse/internal/core"
 	"github.com/itswl/quotapulse/internal/engine"
 	"github.com/itswl/quotapulse/internal/notify"
+	"github.com/itswl/quotapulse/internal/ops"
 	"github.com/itswl/quotapulse/internal/provider"
 	"github.com/itswl/quotapulse/internal/recur"
 	"github.com/itswl/quotapulse/internal/store"
@@ -78,12 +80,13 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	account, err := s.Engine.CreateAccount(r.Context(), in, language(r))
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, account)
+	s.change(w, r, "add_account", http.StatusCreated, func(ctx context.Context, c *ops.Call) (any, error) {
+		account, err := s.Engine.CreateAccount(ctx, in, language(r))
+		if err == nil {
+			c.About(core.SubjectAccount, account.ID, account.Name)
+		}
+		return account, err
+	})
 }
 
 func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
@@ -91,20 +94,24 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	account, err := s.Engine.UpdateAccount(r.Context(), r.PathValue("id"), in, language(r))
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, account)
+	s.change(w, r, "update_account", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		account, err := s.Engine.UpdateAccount(ctx, r.PathValue("id"), in, language(r))
+		if err == nil {
+			c.About(core.SubjectAccount, account.ID, account.Name)
+		}
+		return account, err
+	})
 }
 
 func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
-	if err := s.Engine.DeleteAccount(r.Context(), r.PathValue("id")); err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	s.change(w, r, "delete_account", 0, func(ctx context.Context, c *ops.Call) (any, error) {
+		account, err := s.Engine.AccountView(ctx, r.PathValue("id"), language(r))
+		if err != nil {
+			return nil, err
+		}
+		c.About(core.SubjectAccount, account.ID, account.Name)
+		return nil, s.Engine.DeleteAccount(ctx, account.ID)
+	})
 }
 
 func (s *Server) handleTestAccount(w http.ResponseWriter, r *http.Request) {
@@ -112,22 +119,17 @@ func (s *Server) handleTestAccount(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	result, err := s.Engine.TestAccount(r.Context(), in)
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
+	s.change(w, r, "test_account", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		return s.Engine.TestAccount(ctx, in)
+	})
 }
 
 // handleSample asks for a fresh sample of one account, or of all of them.
 // It answers at once; the result arrives on the event stream.
 func (s *Server) handleSample(w http.ResponseWriter, r *http.Request) {
-	if err := s.Engine.RequestSample(r.Context(), r.PathValue("id")); err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"requested": true})
+	s.change(w, r, "sample_now", http.StatusAccepted, func(ctx context.Context, c *ops.Call) (any, error) {
+		return map[string]any{"requested": true}, s.Engine.RequestSample(ctx, r.PathValue("id"))
+	})
 }
 
 // ---------- meters ----------
@@ -155,20 +157,24 @@ func (s *Server) handleUpdateMeter(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	meter, err := s.Engine.UpdateMeter(r.Context(), r.PathValue("id"), in, language(r))
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, meter)
+	s.change(w, r, "update_meter", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		meter, err := s.Engine.UpdateMeter(ctx, r.PathValue("id"), in, language(r))
+		if err == nil {
+			c.About(core.SubjectMeter, meter.ID, meter.Display)
+		}
+		return meter, err
+	})
 }
 
 func (s *Server) handleDeleteMeter(w http.ResponseWriter, r *http.Request) {
-	if err := s.Engine.DeleteMeter(r.Context(), r.PathValue("id")); err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	s.change(w, r, "delete_meter", 0, func(ctx context.Context, c *ops.Call) (any, error) {
+		meter, err := s.Engine.MeterView(ctx, r.PathValue("id"), language(r))
+		if err != nil {
+			return nil, err
+		}
+		c.About(core.SubjectMeter, meter.ID, meter.Display)
+		return nil, s.Engine.DeleteMeter(ctx, meter.ID)
+	})
 }
 
 func (s *Server) handleSeries(w http.ResponseWriter, r *http.Request) {
@@ -199,12 +205,17 @@ func (s *Server) handleMute(w http.ResponseWriter, r *http.Request) {
 		}
 		until = body.Until
 	}
-	meter, err := s.Engine.MuteMeter(r.Context(), r.PathValue("id"), until, language(r))
-	if err != nil {
-		s.failWith(w, r, err)
-		return
+	op := "mute_meter"
+	if until == nil {
+		op = "unmute_meter"
 	}
-	writeJSON(w, http.StatusOK, meter)
+	s.change(w, r, op, http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		meter, err := s.Engine.MuteMeter(ctx, r.PathValue("id"), until, language(r))
+		if err == nil {
+			c.About(core.SubjectMeter, meter.ID, meter.Display)
+		}
+		return meter, err
+	})
 }
 
 // handleIngest takes readings pushed from outside: one object, or
@@ -221,12 +232,13 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	if len(pushes) == 0 && body.Meter != "" {
 		pushes = []engine.Push{body.Push}
 	}
-	meters, err := s.Engine.Ingest(r.Context(), pushes)
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"accepted": len(pushes), "meters": meters})
+	s.change(w, r, "record_readings", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		meters, err := s.Engine.Ingest(ctx, pushes)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"accepted": len(pushes), "meters": meters}, nil
+	})
 }
 
 // ---------- reminders ----------
@@ -254,12 +266,13 @@ func (s *Server) handleCreateReminder(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	reminder, err := s.Engine.CreateReminder(r.Context(), in, language(r))
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, reminder)
+	s.change(w, r, "add_date", http.StatusCreated, func(ctx context.Context, c *ops.Call) (any, error) {
+		reminder, err := s.Engine.CreateReminder(ctx, in, language(r))
+		if err == nil {
+			c.About(core.SubjectReminder, reminder.ID, reminder.Title)
+		}
+		return reminder, err
+	})
 }
 
 func (s *Server) handleUpdateReminder(w http.ResponseWriter, r *http.Request) {
@@ -267,20 +280,24 @@ func (s *Server) handleUpdateReminder(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	reminder, err := s.Engine.UpdateReminder(r.Context(), r.PathValue("id"), in, language(r))
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, reminder)
+	s.change(w, r, "update_date", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		reminder, err := s.Engine.UpdateReminder(ctx, r.PathValue("id"), in, language(r))
+		if err == nil {
+			c.About(core.SubjectReminder, reminder.ID, reminder.Title)
+		}
+		return reminder, err
+	})
 }
 
 func (s *Server) handleDeleteReminder(w http.ResponseWriter, r *http.Request) {
-	if err := s.Engine.DeleteReminder(r.Context(), r.PathValue("id")); err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	s.change(w, r, "delete_date", 0, func(ctx context.Context, c *ops.Call) (any, error) {
+		reminder, err := s.Engine.ReminderView(ctx, r.PathValue("id"), language(r))
+		if err != nil {
+			return nil, err
+		}
+		c.About(core.SubjectReminder, reminder.ID, reminder.Title)
+		return nil, s.Engine.DeleteReminder(ctx, reminder.ID)
+	})
 }
 
 func (s *Server) handlePreviewReminder(w http.ResponseWriter, r *http.Request) {
@@ -299,16 +316,17 @@ func (s *Server) handlePreviewReminder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReminderDone(w http.ResponseWriter, r *http.Request) {
-	change := s.Engine.CompleteReminder
+	change, op := s.Engine.CompleteReminder, "complete_date"
 	if r.Method == http.MethodDelete {
-		change = s.Engine.ReopenReminder
+		change, op = s.Engine.ReopenReminder, "reopen_date"
 	}
-	reminder, err := change(r.Context(), r.PathValue("id"), language(r))
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, reminder)
+	s.change(w, r, op, http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		reminder, err := change(ctx, r.PathValue("id"), language(r))
+		if err == nil {
+			c.About(core.SubjectReminder, reminder.ID, reminder.Title)
+		}
+		return reminder, err
+	})
 }
 
 func (s *Server) handleReminderSnooze(w http.ResponseWriter, r *http.Request) {
@@ -326,12 +344,17 @@ func (s *Server) handleReminderSnooze(w http.ResponseWriter, r *http.Request) {
 		}
 		until = body.Until
 	}
-	reminder, err := s.Engine.SnoozeReminder(r.Context(), r.PathValue("id"), until, language(r))
-	if err != nil {
-		s.failWith(w, r, err)
-		return
+	op := "snooze_date"
+	if until == nil {
+		op = "unsnooze_date"
 	}
-	writeJSON(w, http.StatusOK, reminder)
+	s.change(w, r, op, http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		reminder, err := s.Engine.SnoozeReminder(ctx, r.PathValue("id"), until, language(r))
+		if err == nil {
+			c.About(core.SubjectReminder, reminder.ID, reminder.Title)
+		}
+		return reminder, err
+	})
 }
 
 // ---------- incidents, deliveries, spend ----------
@@ -368,18 +391,22 @@ func (s *Server) handleIncidents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAck(w http.ResponseWriter, r *http.Request) {
-	incident, err := s.Engine.Ack(r.Context(), r.PathValue("id"), r.Method == http.MethodPost)
-	if err != nil {
-		s.failWith(w, r, err)
-		return
+	op := "acknowledge"
+	if r.Method != http.MethodPost {
+		op = "unacknowledge"
 	}
-	// Answer with the incident as every list shows it, story included.
-	view, err := s.Engine.IncidentView(r.Context(), incident, language(r))
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
+	s.change(w, r, op, http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		incident, err := s.Engine.Store().Incident(ctx, r.PathValue("id"))
+		if err != nil {
+			return nil, err
+		}
+		c.AboutIncident(incident)
+		if incident, err = s.Engine.Ack(ctx, incident.ID, r.Method == http.MethodPost, c.Actor); err != nil {
+			return nil, err
+		}
+		// Answer with the incident as every list shows it, story included.
+		return s.Engine.IncidentView(ctx, incident, language(r))
+	})
 }
 
 func (s *Server) handleDeliveries(w http.ResponseWriter, r *http.Request) {
@@ -407,12 +434,13 @@ func (s *Server) handleRetryDelivery(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "not_found", "there is no such thing")
 		return
 	}
-	delivery, err := s.Engine.RetryDelivery(r.Context(), id)
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, delivery)
+	s.change(w, r, "retry_delivery", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		delivery, err := s.Engine.RetryDelivery(ctx, id)
+		if err == nil {
+			c.About(core.SubjectChannel, delivery.ChannelID, delivery.Channel)
+		}
+		return delivery, err
+	})
 }
 
 func (s *Server) handleSpend(w http.ResponseWriter, r *http.Request) {
@@ -441,20 +469,17 @@ func (s *Server) handleSaveProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	def.ID = r.PathValue("id")
-	saved, err := s.Engine.SaveProvider(r.Context(), def)
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, saved)
+	s.change(w, r, "save_provider", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		c.About(core.SubjectProvider, def.ID, def.Name)
+		return s.Engine.SaveProvider(ctx, def)
+	})
 }
 
 func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
-	if err := s.Engine.DeleteProvider(r.Context(), r.PathValue("id")); err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	s.change(w, r, "delete_provider", 0, func(ctx context.Context, c *ops.Call) (any, error) {
+		c.About(core.SubjectProvider, r.PathValue("id"), r.PathValue("id"))
+		return nil, s.Engine.DeleteProvider(ctx, r.PathValue("id"))
+	})
 }
 
 // ---------- channels ----------
@@ -477,12 +502,13 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	channel, err := s.Engine.CreateChannel(r.Context(), in, language(r))
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, channel)
+	s.change(w, r, "add_channel", http.StatusCreated, func(ctx context.Context, c *ops.Call) (any, error) {
+		channel, err := s.Engine.CreateChannel(ctx, in, language(r))
+		if err == nil {
+			c.About(core.SubjectChannel, channel.ID, channel.Name)
+		}
+		return channel, err
+	})
 }
 
 func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
@@ -490,34 +516,44 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	channel, err := s.Engine.UpdateChannel(r.Context(), r.PathValue("id"), in, language(r))
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, channel)
+	s.change(w, r, "update_channel", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		channel, err := s.Engine.UpdateChannel(ctx, r.PathValue("id"), in, language(r))
+		if err == nil {
+			c.About(core.SubjectChannel, channel.ID, channel.Name)
+		}
+		return channel, err
+	})
 }
 
 func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
-	if err := s.Engine.DeleteChannel(r.Context(), r.PathValue("id")); err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	s.change(w, r, "delete_channel", 0, func(ctx context.Context, c *ops.Call) (any, error) {
+		channel, err := s.Engine.Store().Channel(ctx, r.PathValue("id"))
+		if err != nil {
+			return nil, err
+		}
+		c.About(core.SubjectChannel, channel.ID, channel.Name)
+		return nil, s.Engine.DeleteChannel(ctx, channel.ID)
+	})
 }
 
 // handleTestChannel sends a test message and answers with what the platform
 // said. A refusal is the answer, not a server error: 200 with ok false.
 func (s *Server) handleTestChannel(w http.ResponseWriter, r *http.Request) {
-	err := s.Engine.TestChannel(r.Context(), r.PathValue("id"))
-	switch {
-	case err == nil:
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	case engine.IsInvalid(err):
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
-	default:
-		s.failWith(w, r, err)
-	}
+	s.change(w, r, "test_channel", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		channel, err := s.Engine.Store().Channel(ctx, r.PathValue("id"))
+		if err != nil {
+			return nil, err
+		}
+		c.About(core.SubjectChannel, channel.ID, channel.Name)
+		switch err := s.Engine.TestChannel(ctx, channel.ID); {
+		case err == nil:
+			return map[string]any{"ok": true}, nil
+		case engine.IsInvalid(err):
+			return map[string]any{"ok": false, "error": err.Error()}, nil
+		default:
+			return nil, err
+		}
+	})
 }
 
 // handlePushKey returns what a browser needs in order to subscribe.
@@ -539,44 +575,15 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	channel, err := s.Engine.SubscribePush(r.Context(), body.Name, body.Subscription, language(r))
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, channel)
-}
-
-// ---------- tokens ----------
-
-func (s *Server) handleTokens(w http.ResponseWriter, r *http.Request) {
-	tokens, err := s.Engine.Tokens(r.Context())
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, list(tokens))
-}
-
-func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
-	var in engine.TokenInput
-	if !decode(w, r, &in) {
-		return
-	}
-	token, err := s.Engine.CreateToken(r.Context(), in)
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, token)
-}
-
-func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
-	if err := s.Engine.DeleteToken(r.Context(), r.PathValue("id")); err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	// A browser that turns notifications on is a channel being added, and
+	// the log says so.
+	s.change(w, r, "add_channel", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		channel, err := s.Engine.SubscribePush(ctx, body.Name, body.Subscription, language(r))
+		if err == nil {
+			c.About(core.SubjectChannel, channel.ID, channel.Name)
+		}
+		return channel, err
+	})
 }
 
 // ---------- settings and system ----------
@@ -613,20 +620,17 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if !decodeBytes(w, raw, &settings) {
 		return
 	}
-	saved, err := s.Engine.UpdateSettings(r.Context(), settings)
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, saved)
+	s.change(w, r, "update_settings", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		c.About(core.SubjectSettings, "", "settings")
+		return s.Engine.UpdateSettings(ctx, settings)
+	})
 }
 
 func (s *Server) handleDigest(w http.ResponseWriter, r *http.Request) {
-	if err := s.Engine.SendDigest(r.Context()); err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"queued": true})
+	s.change(w, r, "send_digest", http.StatusAccepted, func(ctx context.Context, c *ops.Call) (any, error) {
+		c.About(core.SubjectSystem, "", "digest")
+		return map[string]any{"queued": true}, s.Engine.SendDigest(ctx)
+	})
 }
 
 func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
@@ -650,12 +654,14 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "invalid", "backups are not available here")
 		return
 	}
-	path, err := s.Runner.Backup(r.Context())
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": path})
+	s.change(w, r, "backup_now", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		c.About(core.SubjectSystem, "", "backup")
+		path, err := s.Runner.Backup(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"path": path}, nil
+	})
 }
 
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
@@ -683,10 +689,13 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "invalid", err.Error())
 		return
 	}
-	report, err := bundle.Import(r.Context(), s.Engine, parsed, bundle.ImportOptions{Settings: r.URL.Query().Get("settings") == "1"})
-	if err != nil {
-		s.failWith(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, report)
+	s.change(w, r, "import_bundle", http.StatusOK, func(ctx context.Context, c *ops.Call) (any, error) {
+		c.About(core.SubjectSystem, "", "import")
+		report, err := bundle.Import(ctx, s.Engine, parsed, bundle.ImportOptions{Settings: r.URL.Query().Get("settings") == "1"})
+		if err != nil {
+			return nil, err
+		}
+		c.Note("created", report.Created)
+		return report, nil
+	})
 }

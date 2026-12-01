@@ -597,14 +597,14 @@ func TestChannelHealthCountsTheFailingStreak(t *testing.T) {
 	}
 }
 
-func TestTokens(t *testing.T) {
+func TestAgents(t *testing.T) {
 	s := open(t)
-	tok := core.Token{Name: "hermes", Scopes: []string{core.ScopeRead}}
-	plaintext, err := s.CreateToken(ctx, &tok, t0)
+	tok := core.Agent{Name: "hermes", Scopes: []string{core.ScopeRead}, Enabled: true}
+	plaintext, err := s.CreateAgent(ctx, &tok, t0)
 	must(t, err)
 
 	var stored string
-	must(t, s.db.QueryRow("SELECT hash FROM tokens WHERE id = ?", tok.ID).Scan(&stored))
+	must(t, s.db.QueryRow("SELECT hash FROM agents WHERE id = ?", tok.ID).Scan(&stored))
 	if stored == plaintext || stored != secret.HashToken(plaintext) {
 		t.Fatal("only the hash may be stored")
 	}
@@ -619,38 +619,64 @@ func TestTokens(t *testing.T) {
 		}
 	}
 
-	// last_used_at moves, but not on every request.
-	list, _ := s.Tokens(ctx)
-	if list[0].LastUsedAt == nil || !list[0].LastUsedAt.Equal(t0.Add(time.Hour)) {
-		t.Fatalf("last used = %v", list[0].LastUsedAt)
+	// last_seen_at moves, but not on every request.
+	list, _ := s.Agents(ctx)
+	if list[0].LastSeenAt == nil || !list[0].LastSeenAt.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("last seen = %v", list[0].LastSeenAt)
 	}
 	s.Authenticate(ctx, plaintext, t0.Add(time.Hour+10*time.Second))
-	list, _ = s.Tokens(ctx)
-	if !list[0].LastUsedAt.Equal(t0.Add(time.Hour)) {
-		t.Errorf("last used was rewritten within a minute: %v", list[0].LastUsedAt)
+	list, _ = s.Agents(ctx)
+	if !list[0].LastSeenAt.Equal(t0.Add(time.Hour)) {
+		t.Errorf("last seen was rewritten within a minute: %v", list[0].LastSeenAt)
 	}
 
 	// A key that already exists elsewhere can be carried over as it is.
-	legacy := core.Token{Name: "magpie", Scopes: []string{core.ScopeRead}, ExpiresAt: core.Ptr(t0.Add(24 * time.Hour))}
-	must(t, s.ImportToken(ctx, &legacy, "legacy-key-0001", t0))
+	legacy := core.Agent{Name: "magpie", Scopes: []string{core.ScopeRead}, ExpiresAt: core.Ptr(t0.Add(24 * time.Hour)), Enabled: true}
+	must(t, s.ImportAgent(ctx, &legacy, "legacy-key-0001", t0))
 	if _, ok := s.Authenticate(ctx, "legacy-key-0001", t0); !ok {
 		t.Fatal("an imported key must authenticate")
 	}
 	if _, ok := s.Authenticate(ctx, "legacy-key-0001", t0.Add(24*time.Hour)); ok {
 		t.Fatal("an expired token authenticated")
 	}
-	if err := s.ImportToken(ctx, &core.Token{Name: "again"}, "legacy-key-0001", t0); !errors.Is(err, ErrConflict) {
+	if err := s.ImportAgent(ctx, &core.Agent{Name: "again"}, "legacy-key-0001", t0); !errors.Is(err, ErrConflict) {
 		t.Fatalf("the same key twice: %v", err)
 	}
 
-	admin := core.Token{Scopes: []string{core.ScopeAdmin}}
+	admin := core.Agent{Scopes: []string{core.ScopeAdmin}}
 	if !admin.Allows(core.ScopeIngest) || !admin.Allows(core.ScopeRead) {
 		t.Error("admin carries every scope")
 	}
 
-	must(t, s.DeleteToken(ctx, tok.ID))
+	// A disabled agent keeps its key on file and is refused.
+	tok.Enabled = false
+	must(t, s.UpdateAgent(ctx, tok, t0))
 	if _, ok := s.Authenticate(ctx, plaintext, t0); ok {
-		t.Fatal("a revoked token authenticated")
+		t.Fatal("a disabled agent authenticated")
+	}
+	tok.Enabled = true
+	must(t, s.UpdateAgent(ctx, tok, t0))
+
+	// A new key replaces the old one at once.
+	rotated, prefix, err := s.RotateKey(ctx, tok.ID, t0)
+	must(t, err)
+	if _, ok := s.Authenticate(ctx, plaintext, t0); ok {
+		t.Fatal("the old key still works after a rotation")
+	}
+	if got, ok := s.Authenticate(ctx, rotated, t0); !ok || got.ID != tok.ID || got.Prefix != prefix {
+		t.Fatalf("the new key = %+v, %v", got, ok)
+	}
+
+	// The feed's cursor only moves forward.
+	must(t, s.SetCursor(ctx, tok.ID, 7))
+	must(t, s.SetCursor(ctx, tok.ID, 3))
+	if got, _ := s.Agent(ctx, tok.ID); got.Cursor != 7 {
+		t.Fatalf("cursor = %d", got.Cursor)
+	}
+
+	must(t, s.DeleteAgent(ctx, tok.ID))
+	if _, ok := s.Authenticate(ctx, rotated, t0); ok {
+		t.Fatal("a removed agent authenticated")
 	}
 }
 
@@ -1050,26 +1076,26 @@ func TestTheDeliveryLogFiltersByChannelAndKnowsWhatIsNotThere(t *testing.T) {
 	}
 }
 
-// A backup carries token hashes, never plaintext: restoring one must leave
+// A backup carries key hashes, never plaintext: restoring one must leave
 // every key an agent already holds working.
-func TestARestoredTokenAuthenticatesFromItsHashAlone(t *testing.T) {
+func TestARestoredAgentAuthenticatesFromItsHashAlone(t *testing.T) {
 	source := open(t)
-	tok := core.Token{Name: "hermes", Scopes: []string{core.ScopeRead, core.ScopeIngest}, ExpiresAt: core.Ptr(t0.Add(24 * time.Hour))}
-	plaintext, err := source.CreateToken(ctx, &tok, t0)
+	tok := core.Agent{Name: "hermes", Scopes: []string{core.ScopeRead, core.ScopeIngest}, ExpiresAt: core.Ptr(t0.Add(24 * time.Hour)), Enabled: true}
+	plaintext, err := source.CreateAgent(ctx, &tok, t0)
 	must(t, err)
-	hashes, err := source.TokenHashes(ctx)
+	hashes, err := source.AgentHashes(ctx)
 	must(t, err)
 	if len(hashes) != 1 || hashes[tok.ID] != secret.HashToken(plaintext) {
 		t.Fatalf("hashes = %v", hashes)
 	}
 
 	target := open(t)
-	if empty, err := target.TokenHashes(ctx); err != nil || len(empty) != 0 {
+	if empty, err := target.AgentHashes(ctx); err != nil || len(empty) != 0 {
 		t.Fatalf("hashes of a fresh install = %v, %v", empty, err)
 	}
-	var restored core.Token
-	restored.Name, restored.Scopes, restored.ExpiresAt = tok.Name, tok.Scopes, tok.ExpiresAt
-	must(t, target.RestoreToken(ctx, &restored, hashes[tok.ID], tok.Prefix, t0))
+	var restored core.Agent
+	restored.Name, restored.Scopes, restored.ExpiresAt, restored.Enabled = tok.Name, tok.Scopes, tok.ExpiresAt, true
+	must(t, target.RestoreAgent(ctx, &restored, hashes[tok.ID], tok.Prefix, t0))
 	if restored.ID == "" || restored.ID == tok.ID || restored.Prefix != tok.Prefix || !restored.CreatedAt.Equal(t0) {
 		t.Fatalf("restored = %+v", restored)
 	}
@@ -1081,28 +1107,28 @@ func TestARestoredTokenAuthenticatesFromItsHashAlone(t *testing.T) {
 		t.Fatal("the restored token lost its expiry")
 	}
 	// Hashes and names are each unique, whatever is restored twice.
-	if err := target.RestoreToken(ctx, &core.Token{Name: "again"}, hashes[tok.ID], tok.Prefix, t0); !errors.Is(err, ErrConflict) {
+	if err := target.RestoreAgent(ctx, &core.Agent{Name: "again"}, hashes[tok.ID], tok.Prefix, t0); !errors.Is(err, ErrConflict) {
 		t.Fatalf("the same hash twice: %v", err)
 	}
-	if err := target.RestoreToken(ctx, &core.Token{Name: "HERMES"}, secret.HashToken("qp_other"), "qp_oth…", t0); !errors.Is(err, ErrConflict) {
+	if err := target.RestoreAgent(ctx, &core.Agent{Name: "HERMES"}, secret.HashToken("qp_other"), "qp_oth…", t0); !errors.Is(err, ErrConflict) {
 		t.Fatalf("the same name twice: %v", err)
 	}
 }
 
-// A token minted with no scopes is kept and lists with an empty list, and
+// An agent made with no scopes is kept and lists with an empty list, and
 // allows nothing: forgetting to say is not "everything".
-func TestATokenMintedWithNoScopesGrantsNothing(t *testing.T) {
+func TestAnAgentMadeWithNoScopesGrantsNothing(t *testing.T) {
 	s := open(t)
-	plaintext, err := s.CreateToken(ctx, &core.Token{Name: "nobody"}, t0)
+	plaintext, err := s.CreateAgent(ctx, &core.Agent{Name: "nobody", Enabled: true}, t0)
 	must(t, err)
 	got, ok := s.Authenticate(ctx, plaintext, t0)
 	if !ok || got.Scopes == nil || len(got.Scopes) != 0 || got.Allows(core.ScopeRead) {
 		t.Fatalf("authenticated = %+v, %v", got, ok)
 	}
-	list, err := s.Tokens(ctx)
+	list, err := s.Agents(ctx)
 	must(t, err)
-	if len(list) != 1 || list[0].Scopes == nil || len(list[0].Scopes) != 0 {
-		t.Fatalf("tokens = %+v", list)
+	if len(list) != 1 || list[0].Scopes == nil || len(list[0].Scopes) != 0 || list[0].Propose == nil {
+		t.Fatalf("agents = %+v", list)
 	}
 }
 

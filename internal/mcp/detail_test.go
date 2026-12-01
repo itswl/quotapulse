@@ -83,43 +83,43 @@ func TestWhatTheReadingToolsTellAnAgent(t *testing.T) {
 			Acknowledged bool
 		}
 	}
-	all, result := call[activity](t, session, "list_activity", nil)
+	all, result := call[activity](t, session, "list_incidents", nil)
 	if result.IsError || len(all.Incidents) == 0 {
-		t.Fatalf("list_activity: %+v %s", all, errorText(result))
+		t.Fatalf("list_incidents: %+v %s", all, errorText(result))
 	}
-	if aboutMeters, result := call[activity](t, session, "list_activity", map[string]any{"subject_type": "meter"}); result.IsError || len(aboutMeters.Incidents) != len(all.Incidents) {
+	if aboutMeters, result := call[activity](t, session, "list_incidents", map[string]any{"subject_type": "meter"}); result.IsError || len(aboutMeters.Incidents) != len(all.Incidents) {
 		t.Errorf("about meters: %+v %s", aboutMeters, errorText(result))
 	}
-	if page, result := call[activity](t, session, "list_activity", map[string]any{"limit": 1}); result.IsError || len(page.Incidents) != 1 {
+	if page, result := call[activity](t, session, "list_incidents", map[string]any{"limit": 1}); result.IsError || len(page.Incidents) != 1 {
 		t.Errorf("a page of one: %+v %s", page, errorText(result))
 	}
-	if resolved, result := call[activity](t, session, "list_activity", map[string]any{"state": "resolved"}); result.IsError || len(resolved.Incidents) != 0 {
+	if resolved, result := call[activity](t, session, "list_incidents", map[string]any{"state": "resolved"}); result.IsError || len(resolved.Incidents) != 0 {
 		t.Errorf("resolved incidents: %+v %s", resolved, errorText(result))
 	}
 	for name, args := range map[string]map[string]any{
 		"a kind of thing that does not exist": {"subject_type": "planet"},
 		"a before that is not a time":         {"before": "yesterday"},
 	} {
-		if _, result := call[activity](t, session, "list_activity", args); !result.IsError {
-			t.Errorf("list_activity with %s succeeded", name)
+		if _, result := call[activity](t, session, "list_incidents", args); !result.IsError {
+			t.Errorf("list_incidents with %s succeeded", name)
 		}
 	}
 
 	// Acknowledge, then take it back.
 	first := all.Incidents[0]
-	if acked, result := call[struct{ Acknowledged bool }](t, session, "acknowledge", map[string]any{"incident_id": first.ID}); result.IsError || !acked.Acknowledged {
+	if acked, result := call[struct{ Incident struct{ Acknowledged bool } }](t, session, "acknowledge", map[string]any{"incident": first.ID}); result.IsError || !acked.Incident.Acknowledged {
 		t.Fatalf("acknowledge: %s", errorText(result))
 	}
-	if shown, _ := call[activity](t, session, "list_activity", map[string]any{"subject_id": first.SubjectID}); len(shown.Incidents) != 1 || shown.Incidents[0].ID != first.ID || !shown.Incidents[0].Acknowledged {
+	if shown, _ := call[activity](t, session, "list_incidents", map[string]any{"subject_id": first.SubjectID}); len(shown.Incidents) != 1 || shown.Incidents[0].ID != first.ID || !shown.Incidents[0].Acknowledged {
 		t.Fatalf("the acknowledgement does not show: %+v", shown.Incidents)
 	}
-	if taken, result := call[struct{ Acknowledged bool }](t, session, "unacknowledge", map[string]any{"incident_id": first.ID}); result.IsError || taken.Acknowledged {
+	if taken, result := call[struct{ Incident struct{ Acknowledged bool } }](t, session, "unacknowledge", map[string]any{"incident": first.ID}); result.IsError || taken.Incident.Acknowledged {
 		t.Fatalf("unacknowledge: %+v %s", taken, errorText(result))
 	}
-	if shown, _ := call[activity](t, session, "list_activity", map[string]any{"subject_id": first.SubjectID}); shown.Incidents[0].Acknowledged {
+	if shown, _ := call[activity](t, session, "list_incidents", map[string]any{"subject_id": first.SubjectID}); shown.Incidents[0].Acknowledged {
 		t.Error("it is still acknowledged")
 	}
-	if _, result := call[struct{}](t, session, "unacknowledge", map[string]any{"incident_id": "inc_missing"}); !result.IsError {
+	if _, result := call[struct{}](t, session, "unacknowledge", map[string]any{"incident": "inc_missing"}); !result.IsError {
 		t.Error("unacknowledged nothing")
 	}
 }

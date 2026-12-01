@@ -107,7 +107,7 @@ func (s *Store) CreateMeter(ctx context.Context, m *core.Meter, now time.Time) e
 		m.ID = core.NewID("mtr")
 	}
 	m.CreatedAt, m.UpdatedAt = now.UTC().Truncate(time.Second), now.UTC().Truncate(time.Second)
-	return insertMeter(ctx, s.db, *m)
+	return insertMeter(ctx, s.q(ctx), *m)
 }
 
 // UpdateMeter saves what a person can edit: name, kind and unit of a pushed

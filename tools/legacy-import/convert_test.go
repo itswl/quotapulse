@@ -302,18 +302,18 @@ func TestAFullInstall(t *testing.T) {
 	if names := []string{out.Channels[1].Name, out.Channels[3].Name, out.Channels[4].Name, out.Channels[5].Name}; strings.Join(names, ", ") != "浏览器, Safari, Chrome, Chrome 2" {
 		t.Errorf("browser names = %v", names)
 	}
-	if len(out.Tokens) != 3 {
-		t.Fatalf("tokens = %+v", out.Tokens)
+	if len(out.Agents) != 3 {
+		t.Fatalf("agents = %+v", out.Agents)
 	}
-	if out.Tokens[0].Name != "agent" || out.Tokens[0].Token != "key-agent-0001" || out.Tokens[0].Scopes[0] != core.ScopeRead || out.Tokens[0].ExpiresAt != nil {
-		t.Errorf("token = %+v", out.Tokens[0])
+	if out.Agents[0].Name != "agent" || out.Agents[0].Key != "key-agent-0001" || out.Agents[0].Scopes[0] != core.ScopeRead || out.Agents[0].ExpiresAt != nil {
+		t.Errorf("agent = %+v", out.Agents[0])
 	}
 	// A date expiry was valid through its last day.
-	if got := out.Tokens[1].ExpiresAt.Format(time.RFC3339); got != "2100-01-01T00:00:00Z" {
+	if got := out.Agents[1].ExpiresAt.Format(time.RFC3339); got != "2100-01-01T00:00:00Z" {
 		t.Errorf("hermes expires %s", got)
 	}
-	if got := out.Tokens[2].ExpiresAt.Format(time.RFC3339); out.Tokens[2].Name != "precise" || got != "2099-01-02T03:04:05Z" {
-		t.Errorf("precise = %+v", out.Tokens[2])
+	if got := out.Agents[2].ExpiresAt.Format(time.RFC3339); out.Agents[2].Name != "precise" || got != "2099-01-02T03:04:05Z" {
+		t.Errorf("precise = %+v", out.Agents[2])
 	}
 	for _, want := range []string{`MCP key "old" had expired`, "3 MCP key(s) keep working", "WEB_API_KEY is replaced by QUOTAPULSE_PASSWORD"} {
 		if !strings.Contains(notes, want) {
@@ -515,7 +515,7 @@ func TestAFullInstall(t *testing.T) {
 
 	// --- and into 1.0 it goes ---
 	e, report := importInto(t, out)
-	if report.Created["accounts"] != 7 || report.Created["meters"] != 8 || report.Created["reminders"] != 6 || report.Created["tokens"] != 3 ||
+	if report.Created["accounts"] != 7 || report.Created["meters"] != 8 || report.Created["reminders"] != 6 || report.Created["agents"] != 3 ||
 		report.Created["providers"] != 3 || report.Created["channels"] != 6 || report.Created["incidents"] != 3 {
 		t.Fatalf("import created %v\n%s", report.Created, strings.Join(report.Notes, "\n"))
 	}
