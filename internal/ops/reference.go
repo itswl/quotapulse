@@ -33,6 +33,8 @@ they fit together.
   report what they would change, and are undone.
 - **For** marks the few that belong to one side: deciding on a proposal is the
   person's; proposing is an agent's.
+- **Never proposed** marks the few that hand out or bring in agents' keys: a
+  proposal is read by every agent, so they need their scope held directly.
 
 `)
 	group := ""
@@ -65,6 +67,9 @@ they fit together.
 			facts = append(facts, "for the person")
 		case AgentsOnly:
 			facts = append(facts, "for agents")
+		}
+		if op.Keys {
+			facts = append(facts, "never proposed")
 		}
 		if op.Event != "" {
 			facts = append(facts, "logs `"+op.Event+"`")

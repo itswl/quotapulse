@@ -17,8 +17,8 @@ const proposalColumns = `id, op, input, reason, agent_id, agent_name, subject_ty
 func (s *Store) scanProposal(row interface{ Scan(...any) error }) (core.Proposal, error) {
 	var (
 		p                           core.Proposal
-		sealed                      []byte
-		preview, decidedBy, result  string
+		sealed, result              []byte
+		preview, decidedBy          string
 		decided                     sql.NullInt64
 		created, updated, expiresAt int64
 	)
@@ -41,15 +41,13 @@ func (s *Store) scanProposal(row interface{ Scan(...any) error }) (core.Proposal
 	p.Preview = map[string]any{}
 	_ = json.Unmarshal([]byte(preview), &p.Preview)
 	p.DecidedBy, p.DecidedAt = actorOf(decidedBy), timePtr(decided)
-	if result != "" {
-		p.Result = json.RawMessage(result)
-	}
+	p.Result = s.openResult(result)
 	p.CreatedAt, p.UpdatedAt, p.ExpiresAt = timeOf(created), timeOf(updated), timeOf(expiresAt)
 	return p, nil
 }
 
-// SaveProposal inserts or updates a proposal. Its input is sealed: a
-// proposal to add an account carries the account's credential.
+// SaveProposal stores a new proposal. Its input is sealed: a proposal to
+// add an account carries the account's credential.
 func (s *Store) SaveProposal(ctx context.Context, p *core.Proposal) error {
 	if p.ID == "" {
 		p.ID = core.NewID("prp")
@@ -65,20 +63,63 @@ func (s *Store) SaveProposal(ctx context.Context, p *core.Proposal) error {
 	if p.Preview == nil {
 		p.Preview = map[string]any{}
 	}
-	result := ""
-	if p.Result != nil {
-		result = string(p.Result)
+	result, err := s.sealResult(p.Result)
+	if err != nil {
+		return err
 	}
 	_, err = s.q(ctx).ExecContext(ctx, `INSERT INTO proposals (`+proposalColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET
-			state = excluded.state, decided_by = excluded.decided_by, decided_at = excluded.decided_at,
-			decision_note = excluded.decision_note, result = excluded.result, error = excluded.error,
-			updated_at = excluded.updated_at`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID, p.Op, sealed, p.Reason, p.Agent.ID, p.Agent.Name, p.SubjectType, p.SubjectID, p.SubjectName,
 		mustJSON(p.Preview), p.State, actorText(p.DecidedBy), unixPtr(p.DecidedAt), p.DecisionNote, result, p.Error,
 		unix(p.CreatedAt), unix(p.UpdatedAt), unix(p.ExpiresAt))
 	return err
+}
+
+// DecideProposal moves a proposal on from the state it was read in: its
+// decision, result and error are written only if it is still in that state.
+// Otherwise someone decided it first, and the answer is ErrStale.
+func (s *Store) DecideProposal(ctx context.Context, p core.Proposal, from string) error {
+	result, err := s.sealResult(p.Result)
+	if err != nil {
+		return err
+	}
+	res, err := s.q(ctx).ExecContext(ctx, `UPDATE proposals SET state = ?, decided_by = ?, decided_at = ?,
+		decision_note = ?, result = ?, error = ?, updated_at = ? WHERE id = ? AND state = ?`,
+		p.State, actorText(p.DecidedBy), unixPtr(p.DecidedAt), p.DecisionNote, result, p.Error, unix(p.UpdatedAt),
+		p.ID, from)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		if err == nil {
+			err = ErrStale
+		}
+		return err
+	}
+	return nil
+}
+
+// sealResult seals what a carried-out proposal answered: it is shown to
+// readers masked, and kept like its input.
+func (s *Store) sealResult(result json.RawMessage) ([]byte, error) {
+	if result == nil {
+		return []byte{}, nil
+	}
+	return s.keys.SealJSON(result)
+}
+
+func (s *Store) openResult(sealed []byte) json.RawMessage {
+	if len(sealed) == 0 {
+		return nil
+	}
+	var result json.RawMessage
+	if err := s.keys.OpenJSON(sealed, &result); err == nil {
+		return result
+	}
+	if json.Valid(sealed) { // written in the clear by a build before sealing
+		return json.RawMessage(sealed)
+	}
+	return nil
 }
 
 // Proposal loads one proposal.

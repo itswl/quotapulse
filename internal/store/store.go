@@ -35,6 +35,9 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrConflict means a unique name or key is already taken.
 	ErrConflict = errors.New("already exists")
+	// ErrStale means a row was not in the state the change expected: someone
+	// else changed it first.
+	ErrStale = errors.New("changed meanwhile")
 )
 
 //go:embed migrations/*.sql
@@ -270,9 +273,13 @@ func (s *Store) within(ctx context.Context, fn func(context.Context) error, keep
 	if err != nil {
 		return err
 	}
+	// Rolled back on every way out but a commit. A panic included: the loop
+	// that recovers from it would otherwise leave the database's write lock
+	// held by a transaction nobody will finish, and every write after it
+	// would fail until a restart.
+	defer func() { _ = tx.Rollback() }()
 	r := &run{tx: tx}
 	if err := fn(context.WithValue(ctx, runKey{}, r)); err != nil || !keep {
-		_ = tx.Rollback()
 		return err
 	}
 	if err := tx.Commit(); err != nil {

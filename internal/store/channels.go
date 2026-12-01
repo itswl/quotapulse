@@ -254,6 +254,20 @@ func (s *Store) DropHeldFor(ctx context.Context, incidentID, agentID, reason str
 	return int(n), nil
 }
 
+// RestoreHeld puts back the held deliveries of an incident that were dropped
+// for a reason starting with prefix: they go out when their hold ends, or at
+// once if it has. It reports how many went back.
+func (s *Store) RestoreHeld(ctx context.Context, incidentID, prefix string, now time.Time) (int, error) {
+	result, err := s.q(ctx).ExecContext(ctx, `UPDATE deliveries SET status = ?, last_error = '', not_before = MAX(not_before, ?)
+		WHERE incident_id = ? AND held_for != '' AND status = ? AND substr(last_error, 1, ?) = ?`,
+		core.DeliveryPending, unix(now), incidentID, core.DeliveryDropped, len(prefix), prefix)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := result.RowsAffected()
+	return int(n), nil
+}
+
 // ChannelHealth is how a channel's recent deliveries went.
 type ChannelHealth struct {
 	LastStatus string     `json:"last_status"`

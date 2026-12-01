@@ -153,6 +153,16 @@ func TestARetriedRequestIsAnsweredOnce(t *testing.T) {
 	if all, _ := s.engine.Reminders(t.Context(), "en"); len(all) != 1 {
 		t.Fatalf("%d dates from one request retried", len(all))
 	}
+
+	// A retried delete is answered as the first was: no content.
+	all, _ := s.engine.Reminders(t.Context(), "en")
+	admin := s.withToken(core.ScopeAdmin)
+	admin.headers = map[string]string{"Idempotency-Key": "drop-rent-1"}
+	for range 2 {
+		if status, body := admin.do("DELETE", "/api/v1/reminders/"+all[0].ID, nil); status != 204 {
+			t.Fatalf("delete: %d %s", status, body)
+		}
+	}
 }
 
 func TestOneXTokensRoutesStillWork(t *testing.T) {

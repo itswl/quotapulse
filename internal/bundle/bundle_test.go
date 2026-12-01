@@ -413,3 +413,64 @@ func TestParse(t *testing.T) {
 		t.Errorf("an empty bundle is valid: %v", err)
 	}
 }
+
+// An import names agents only on what it made itself: the person's own
+// channel of the same name, and their choice of responder, stay theirs.
+func TestImportLeavesThePersonsChannelsAndResponderAlone(t *testing.T) {
+	e := newEngine(t)
+	kind := "webhook"
+	phone, err := e.CreateChannel(ctx, engine.ChannelInput{Name: ptr("Phone"), Type: &kind,
+		Config: map[string]string{"url": "https://example.com/phone"}}, "en")
+	must(t, err)
+	b := Bundle{
+		Version:   Version,
+		Agents:    []Agent{{Name: "bot", Scopes: []string{core.ScopeRead, core.ScopeAct}, Key: "qp_" + strings.Repeat("a", 40)}},
+		Responder: "bot",
+		Channels: []Channel{
+			{Name: "Phone", Type: "webhook", Config: map[string]string{"url": "https://example.com/other"}, Enabled: true, Agent: "bot"},
+			{Name: "Bot hook", Type: "webhook", Config: map[string]string{"url": "https://example.com/bot"}, Enabled: true, Agent: "bot"},
+		},
+	}
+	_, err = Import(ctx, e, b, ImportOptions{})
+	must(t, err)
+	channels, err := e.Store().Channels(ctx)
+	must(t, err)
+	for _, c := range channels {
+		switch {
+		case c.ID == phone.ID && c.AgentID != "":
+			t.Errorf("the person's own channel now wakes an agent: %+v", c)
+		case c.Name == "Bot hook" && c.AgentID == "":
+			t.Errorf("the imported agent's channel was not linked to it: %+v", c)
+		}
+	}
+	if settings, _ := e.Settings(ctx); settings.Responder.Agent != "" {
+		t.Errorf("an import without settings chose a responder: %+v", settings.Responder)
+	}
+}
+
+// A rehearsed import leaves nothing behind, not even in memory: the push keys
+// it would bring are not the ones browsers are told to subscribe with.
+func TestARehearsedImportKeepsNoPushKeys(t *testing.T) {
+	source := newEngine(t)
+	key, err := source.PushKey(ctx)
+	must(t, err)
+	full, err := Export(ctx, source, ExportOptions{Secrets: true})
+	must(t, err)
+
+	target := newEngine(t)
+	must(t, target.Rehearse(ctx, func(ctx context.Context) error {
+		_, err := Import(ctx, target, full, ImportOptions{})
+		return err
+	}))
+	if stored, _ := target.ExportPushKeys(ctx); stored != nil {
+		t.Fatalf("a rehearsal stored push keys: %+v", stored)
+	}
+	got, err := target.PushKey(ctx)
+	must(t, err)
+	if got == key {
+		t.Fatal("browsers would subscribe with keys a rehearsal brought and never stored")
+	}
+	if stored, _ := target.ExportPushKeys(ctx); stored == nil || stored.Public != got {
+		t.Fatalf("the keys in use are not the ones stored: %+v", stored)
+	}
+}

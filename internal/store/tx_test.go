@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func value(t *testing.T, s *Store, c context.Context, key string) string {
@@ -99,6 +100,34 @@ func TestNestedOperationsAreSavepoints(t *testing.T) {
 	}
 	if len(announced) != 1 || announced[0] != "inner" {
 		t.Fatalf("announced %v, want only what committed", announced)
+	}
+}
+
+// A panic inside an operation lets go of the database: the loop that
+// recovers from it must still be able to write afterwards.
+func TestAPanicRollsBackAndReleasesTheDatabase(t *testing.T) {
+	s := open(t)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("the panic was swallowed")
+			}
+		}()
+		_ = s.Atomic(ctx, func(c context.Context) error {
+			must(t, s.SetState(c, "a", "half"))
+			panic("boom")
+		})
+	}()
+	if got := value(t, s, ctx, "a"); got != "" {
+		t.Fatalf("a panicked operation left %q behind", got)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.SetState(ctx, "a", "after") }()
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("the database is still held by the panicked transaction")
 	}
 }
 

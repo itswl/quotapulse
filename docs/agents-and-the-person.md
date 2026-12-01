@@ -43,7 +43,10 @@ Four scopes, each held **directly**, **by asking first**, or not at all:
 
 `admin` carries the other three. A scope held by asking first — `propose`
 in the API — lets the agent call the changes it covers, but each call becomes
-a [proposal](#asking-first) the person decides on. A useful shape for an
+a [proposal](#asking-first) the person decides on. Three changes are never
+asked for — adding an agent, giving one a new key, importing a bundle —
+because they hand out or bring in keys, and a proposal and what it answered
+are read by every agent: they need `admin` held directly. A useful shape for an
 operations agent: `read` and `act` directly, `admin` by asking first. It
 handles the routine on its own and asks before it touches a rule or a
 setting.

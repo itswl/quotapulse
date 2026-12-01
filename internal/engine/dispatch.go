@@ -63,7 +63,7 @@ func (e *Engine) deliver(ctx context.Context, d core.Delivery) {
 	channel, err := e.store.Channel(ctx, d.ChannelID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !channel.Enabled) {
 		d.Status, d.LastError = core.DeliveryDropped, "the channel is gone or disabled"
-		_ = e.store.SaveDelivery(ctx, d)
+		_ = e.saveDelivery(ctx, d)
 		return
 	}
 	if err != nil {
@@ -73,7 +73,7 @@ func (e *Engine) deliver(ctx context.Context, d core.Delivery) {
 	var msg notify.Message
 	if err := json.Unmarshal(d.Message, &msg); err != nil {
 		d.Status, d.LastError = core.DeliveryFailed, "the stored message cannot be read"
-		_ = e.store.SaveDelivery(ctx, d)
+		_ = e.saveDelivery(ctx, d)
 		return
 	}
 
@@ -90,7 +90,7 @@ func (e *Engine) deliver(ctx context.Context, d core.Delivery) {
 		// The browser is no longer listening. That is not a failing channel
 		// to raise an incident about; it is a channel that has ended.
 		d.Status, d.LastError = core.DeliveryDropped, err.Error()
-		_ = e.store.SaveDelivery(ctx, d)
+		_ = e.saveDelivery(ctx, d)
 		e.forgetBrowser(ctx, channel)
 		return
 	case notify.IsPermanent(err) || d.Attempts > len(deliveryBackoff):
@@ -101,9 +101,18 @@ func (e *Engine) deliver(ctx context.Context, d core.Delivery) {
 		d.NotBefore = now.Add(deliveryBackoff[d.Attempts-1])
 		e.log.Warn("notification will be retried", "channel", channel.Name, "attempt", d.Attempts, "error", err)
 	}
-	if err := e.store.SaveDelivery(ctx, d); err != nil {
+	if err := e.saveDelivery(ctx, d); err != nil {
 		e.log.Error("could not record a delivery", "error", err)
 	}
+}
+
+// saveDelivery records how a delivery went. It waits its turn behind an
+// operation in progress — a long import holds the database — rather than
+// give up after the database's own wait: a message that was sent but not
+// recorded as sent would be sent again.
+func (e *Engine) saveDelivery(ctx context.Context, d core.Delivery) error {
+	defer e.lock(ctx)()
+	return e.store.SaveDelivery(ctx, d)
 }
 
 // send delivers one message through one channel.

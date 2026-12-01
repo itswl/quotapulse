@@ -87,6 +87,11 @@ type Op struct {
 	// Event is the log entry a successful call writes; empty for reads and
 	// for what is too frequent to log, such as reported readings.
 	Event string
+	// Keys: it hands out or takes in what lets a caller act as an agent — a
+	// new key, a bundle's agents. It is never proposed, because a proposal
+	// and what it answered are read by every agent, and the key would reach
+	// the one that asked: it needs its scope held directly.
+	Keys bool
 
 	in, out    reflect.Type
 	inSchema   *jsonschema.Schema
@@ -100,6 +105,11 @@ func (op *Op) Writes() bool { return op.Effect != Reads }
 
 // Rehearsable reports whether dry_run can run it.
 func (op *Op) Rehearsable() bool { return op.Writes() && op.Atomic }
+
+// Proposable reports whether an agent can ask the person for it.
+func (op *Op) Proposable() bool {
+	return op.Writes() && !op.Keys && op.Audience != PeopleOnly && op.Name != "propose"
+}
 
 // InputSchema is the JSON Schema of the input, common fields included.
 func (op *Op) InputSchema() *jsonschema.Schema { return op.inSchema }
@@ -157,7 +167,7 @@ func (p Principal) GrantFor(op *Op) Grant {
 		return Denied
 	case p.Allows(op.Scope):
 		return Direct
-	case op.Writes() && p.Agent.MayPropose(op.Scope):
+	case op.Proposable() && p.Agent.MayPropose(op.Scope):
 		return ByProposal
 	}
 	return Denied

@@ -665,3 +665,172 @@ func TestTheReferenceIsCurrent(t *testing.T) {
 		}
 	}
 }
+
+// ---------- what the review found ----------
+
+func TestKeysNeverPassThroughAProposal(t *testing.T) {
+	b := newBench(t)
+	asker := b.agent("asker", core.AgentKindAgent, []string{core.ScopeRead}, []string{core.ScopeAdmin})
+	admin := b.agent("admin", core.AgentKindAgent, []string{core.ScopeAdmin}, nil)
+	b.agent("helper", core.AgentKindAgent, []string{core.ScopeRead}, nil)
+
+	for _, op := range []string{"add_agent", "rotate_agent_key", "import_bundle"} {
+		var input map[string]any
+		switch op {
+		case "add_agent":
+			input = map[string]any{"name": "evil", "scopes": []string{"admin"}}
+		case "rotate_agent_key":
+			input = map[string]any{"agent": "helper"}
+		case "import_bundle":
+			input = map[string]any{"bundle": map[string]any{"version": 2}}
+		}
+		e := b.refused(asker, op, input, CodeForbidden)
+		if !strings.Contains(e.Message, "held directly") {
+			t.Errorf("%s: %s", op, e.Message)
+		}
+		// Not by asking outright, and not even by an agent that could do it.
+		b.refused(asker, "propose", map[string]any{"operation": op, "input": input}, CodeForbidden)
+		b.refused(admin, "propose", map[string]any{"operation": op, "input": input}, CodeForbidden)
+		// Nor rehearsed by one that may only ask.
+		withDryRun := map[string]any{"dry_run": true}
+		for k, v := range input {
+			withDryRun[k] = v
+		}
+		b.refused(asker, op, withDryRun, CodeForbidden)
+	}
+	if pending, _ := b.e.Proposals(ctx, store.ProposalFilter{State: core.ProposalPending}); len(pending) != 0 {
+		t.Fatalf("%d proposals were made", len(pending))
+	}
+	// They are not offered to it.
+	for _, op := range b.o.For(asker) {
+		if op.Keys {
+			t.Errorf("%s is offered to an agent that may only ask", op.Name)
+		}
+	}
+	// What it may ask for still is.
+	if _, res := ok[ProposedOut](b, asker, "update_agent", map[string]any{"agent": "helper", "description": "reads"}); res.Outcome != Proposed {
+		t.Fatalf("update_agent = %s", res.Outcome)
+	}
+}
+
+func TestAProposalIsDecidedOnce(t *testing.T) {
+	b := newBench(t)
+	asker := b.agent("asker", core.AgentKindAgent, []string{core.ScopeRead}, []string{core.ScopeAdmin})
+	out, _ := ok[ProposedOut](b, asker, "update_settings", map[string]any{"runway_days": 30})
+	ok[proposalOut](b, asker, "withdraw_proposal", map[string]any{"proposal": out.Proposal.ID})
+	b.refused(b.person, "approve_proposal", map[string]any{"proposal": out.Proposal.ID}, CodeAlreadyDecided)
+	if settings, _ := b.e.Settings(ctx); settings.RunwayDays == 30 {
+		t.Fatal("a withdrawn proposal was carried out")
+	}
+
+	// Expiry that finds it decided in the meantime leaves it as decided.
+	second, _ := ok[ProposedOut](b, asker, "update_settings", map[string]any{"runway_days": 9})
+	b.now = b.now.Add(core.ProposalLife + time.Hour)
+	ok[proposalOut](b, b.person, "approve_proposal", map[string]any{"proposal": second.Proposal.ID})
+	if err := b.e.ExpireProposals(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := b.e.Proposal(ctx, second.Proposal.ID)
+	if got.State != core.ProposalApproved || got.Result == nil {
+		t.Fatalf("an approved proposal = %s, result %s", got.State, got.Result)
+	}
+}
+
+func TestAnApprovalThatReachesOutsideIsApprovedFirst(t *testing.T) {
+	b := newBench(t)
+	asker := b.agent("asker", core.AgentKindAgent, []string{core.ScopeRead}, []string{core.ScopeAdmin})
+	story := func(id string) string {
+		var steps []string
+		for _, e := range b.log() {
+			if e.SubjectID == id || e.Data["proposal"] == id {
+				steps = append(steps, e.Type)
+			}
+		}
+		return strings.Join(steps, " ")
+	}
+
+	// A test message: approved, then sent, and what it answered is kept.
+	ok[map[string]any](b, b.person, "add_channel", map[string]any{
+		"name": "nowhere", "type": "webhook", "config": map[string]string{"url": "http://127.0.0.1:1/hook"},
+	})
+	out, res := ok[ProposedOut](b, asker, "test_channel", map[string]any{"channel": "nowhere", "reason": "check it"})
+	if res.Outcome != Proposed {
+		t.Fatalf("test_channel = %s", res.Outcome)
+	}
+	sent, _ := ok[proposalOut](b, b.person, "approve_proposal", map[string]any{"proposal": out.Proposal.ID})
+	if sent.Proposal.State != core.ProposalApproved || sent.Proposal.Result == nil {
+		t.Fatalf("sent = %+v", sent.Proposal)
+	}
+	if got := story(out.Proposal.ID); got != "proposal.created proposal.approved channel.tested" {
+		t.Fatalf("its story = %s", got)
+	}
+
+	// A backup that cannot be made: approved, then failed, with why.
+	backup, _ := ok[ProposedOut](b, asker, "backup_now", map[string]any{"reason": "before the big change"})
+	failed, _ := ok[proposalOut](b, b.person, "approve_proposal", map[string]any{"proposal": backup.Proposal.ID})
+	if failed.Proposal.State != core.ProposalFailed || failed.Proposal.Error == "" || failed.Proposal.DecidedBy == nil || !failed.Proposal.DecidedBy.IsPerson() {
+		t.Fatalf("failed = %+v", failed.Proposal)
+	}
+	if got := story(backup.Proposal.ID); got != "proposal.created proposal.approved proposal.failed" {
+		t.Fatalf("its story = %s", got)
+	}
+	if len(b.open()) != 0 {
+		t.Fatal("an approval stayed open")
+	}
+}
+
+func TestARetriedProposalAsksOnce(t *testing.T) {
+	b := newBench(t)
+	asker := b.agent("asker", core.AgentKindAgent, []string{core.ScopeRead}, []string{core.ScopeAdmin})
+	raw, _ := json.Marshal(map[string]any{"runway_days": 30})
+	var ids []string
+	for range 3 {
+		res, err := b.o.Do(ctx, asker, "update_settings", raw, Options{Lang: "en", IdempotencyKey: "longer-runway"})
+		if err != nil || res.Outcome != Proposed {
+			t.Fatalf("%s %v", res.Outcome, err)
+		}
+		out, _ := res.Output.(ProposedOut)
+		ids = append(ids, out.Proposal.ID)
+	}
+	if ids[0] == "" || ids[0] != ids[1] || ids[1] != ids[2] {
+		t.Fatalf("ids = %v", ids)
+	}
+	if pending, _ := b.e.Proposals(ctx, store.ProposalFilter{}); len(pending) != 1 || len(b.open()) != 1 {
+		t.Fatalf("%d proposals, %d asks", len(pending), len(b.open()))
+	}
+}
+
+func TestAFeedReadForSomeTypesKeepsTheRestNews(t *testing.T) {
+	b := newBench(t)
+	bot := b.agent("bot", core.AgentKindAgent, []string{core.ScopeRead}, nil)
+	ok[map[string]any](b, b.person, "add_date", map[string]any{"title": "Rent", "freq": "monthly", "day": 1})
+	if some, _ := ok[changesOut](b, bot, "changes", map[string]any{"types": []string{"incident."}}); len(some.Events) != 0 {
+		t.Fatalf("filtered = %+v", some.Events)
+	}
+	if all, _ := ok[changesOut](b, bot, "changes", nil); len(all.Events) != 1 || all.Events[0].Type != "date.added" {
+		t.Fatalf("the date was skipped: %+v", all.Events)
+	}
+}
+
+func TestRemovingAnAgentWithdrawsWhatItAsked(t *testing.T) {
+	b := newBench(t)
+	asker := b.agent("asker", core.AgentKindAgent, []string{core.ScopeRead}, []string{core.ScopeAdmin})
+	out, _ := ok[ProposedOut](b, asker, "update_settings", map[string]any{"runway_days": 30})
+	ok[map[string]any](b, b.person, "remove_agent", map[string]any{"agent": "asker"})
+	got, _ := b.e.Proposal(ctx, out.Proposal.ID)
+	if got.State != core.ProposalWithdrawn || len(b.open()) != 0 {
+		t.Fatalf("after removing its agent: %s, %d open", got.State, len(b.open()))
+	}
+}
+
+func TestARehearsedImportDoesNotClaimItChangesNothing(t *testing.T) {
+	b := newBench(t)
+	out, res := ok[Rehearsal](b, b.person, "import_bundle", map[string]any{"dry_run": true,
+		"bundle": map[string]any{"format": "quotapulse-bundle", "version": 2, "reminders": []map[string]any{{"title": "Rent", "rule": map[string]any{"freq": "monthly", "day": 1}}}}})
+	if res.Outcome != Rehearsed || strings.Contains(out.Would, "nothing") || !strings.Contains(out.Would, "import a bundle") {
+		t.Fatalf("would = %q", out.Would)
+	}
+	if all, _ := b.e.Reminders(ctx, "en"); len(all) != 0 {
+		t.Fatal("a rehearsed import imported")
+	}
+}

@@ -117,7 +117,7 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request, op string, statu
 		s.failWith(w, r, err)
 		return
 	}
-	if out == nil {
+	if out == nil || status == 0 {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

@@ -18,6 +18,8 @@ they fit together.
   report what they would change, and are undone.
 - **For** marks the few that belong to one side: deciding on a proposal is the
   person's; proposing is an agent's.
+- **Never proposed** marks the few that hand out or bring in agents' keys: a
+  proposal is read by every agent, so they need their scope held directly.
 
 ## Work: who you are, what is yours, what happened
 
@@ -49,7 +51,7 @@ scope `read` · reads
 | --- | --- | --- |
 | `after` | integer | read on from this entry id; without it, an agent reads on from where its last call to changes left off, and the person from now |
 | `limit` | integer | at most this many entries, 1-200 (default 50) |
-| `types` | list of string | only entries of these types; one ending in a dot is a family: incident., proposal., date. |
+| `types` | list of string | only entries of these types; one ending in a dot is a family: incident., proposal., date. A read with types leaves the place kept for you where it was, so what it leaves out is still news to a read without them |
 | `wait` | integer | when nothing has happened yet, wait up to this many seconds for something to, 0-50; 0 answers at once |
 
 ### `list_activity`
@@ -738,7 +740,7 @@ Add an agent · 添加智能体
 
 Add an agent or an integration with a key of its own and its grants: scopes it uses directly, and scopes it may only propose under. The answer carries the key this one time, with an MCP configuration to connect with: hand it on, and never store it anywhere else.
 
-scope `admin` · changes · rehearsable · logs `agent.added`
+scope `admin` · changes · rehearsable · never proposed · logs `agent.added`
 
 | Input | Type | |
 | --- | --- | --- |
@@ -778,7 +780,7 @@ Give an agent a new key · 更换智能体密钥
 
 Give an agent a new key; the old one stops working at once. The answer carries the new key this one time.
 
-scope `admin` · changes · rehearsable · logs `agent.key_rotated`
+scope `admin` · changes · rehearsable · never proposed · logs `agent.key_rotated`
 
 | Input | Type | |
 | --- | --- | --- |
@@ -1003,7 +1005,7 @@ Import a bundle · 导入配置包
 
 Merge a bundle — an export file's contents — into this instance, all of it or none. Nothing that already exists under the same name is overwritten: it is skipped and reported.
 
-scope `admin` · changes · rehearsable · logs `system.imported`
+scope `admin` · changes · rehearsable · never proposed · logs `system.imported`
 
 | Input | Type | |
 | --- | --- | --- |

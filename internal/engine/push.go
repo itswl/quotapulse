@@ -45,8 +45,15 @@ func (e *Engine) pushKeys(ctx context.Context) (notify.VAPID, error) {
 			return keys, err
 		}
 	}
-	e.sender.SetVAPID(keys)
+	e.usePushKeys(ctx, keys)
 	return keys, nil
+}
+
+// usePushKeys sends with a key pair once it is stored for good: a pair made
+// or imported in a rehearsal, or in a change that is rolled back, must not
+// be the one browsers are told to subscribe with.
+func (e *Engine) usePushKeys(ctx context.Context, keys notify.VAPID) {
+	e.store.AfterCommit(ctx, func() { e.sender.SetVAPID(keys) })
 }
 
 // PushKey is the public key a browser needs to subscribe.
@@ -86,7 +93,7 @@ func (e *Engine) ImportPushKeys(ctx context.Context, keys notify.VAPID) (bool, e
 	if err := e.store.SetSecret(ctx, pushKeysName, keys); err != nil {
 		return false, err
 	}
-	e.sender.SetVAPID(keys)
+	e.usePushKeys(ctx, keys)
 	return true, nil
 }
 

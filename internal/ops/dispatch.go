@@ -93,7 +93,7 @@ func (o *Ops) Do(ctx context.Context, p Principal, name string, raw json.RawMess
 		out, err := o.rehearse(ctx, c, op, input)
 		return Result{Outcome: Rehearsed, Output: out}, err
 	case grant == ByProposal:
-		out, err := o.propose(ctx, c, op, input)
+		out, err := o.propose(ctx, c, op, input, opts.IdempotencyKey)
 		return Result{Outcome: Proposed, Output: out}, err
 	}
 	out, err := o.carryOut(ctx, c, opts.IdempotencyKey, func(ctx context.Context) (any, error) {
@@ -188,6 +188,9 @@ func (o *Ops) carryOut(ctx context.Context, c *Call, key string, fn func(context
 						Message: fmt.Sprintf("this idempotency key was used for %s, not %s", replay.Op, c.op.Name)}
 				}
 				out, replayed = replay.Response, true
+				if string(replay.Response) == "null" { // a change that answered nothing
+					out = nil
+				}
 				return nil
 			}
 		}
@@ -428,6 +431,10 @@ func would(c *Call, r Rehearsal) string {
 		s = l.Pick("Would add "+what, "将新增「"+what+"」")
 	case r.Removed:
 		s = l.Pick("Would remove "+what+" for good", "将永久删除「"+what+"」")
+	case len(r.Changes) == 0 && !viewable[c.subject.Type]:
+		// Nothing to compare — an import touches everything at once — so
+		// its own answer has to say what it would do.
+		s = l.Pick("Would "+lowerFirst(c.op.Title)+": what it would do is in output", "将"+c.op.TitleZH+"：具体见 output")
 	case len(r.Changes) == 0:
 		s = l.Pick("Would change nothing on "+what, "「"+what+"」不会有任何变化")
 	case c.subject.Type == core.SubjectSettings:
@@ -454,6 +461,20 @@ func would(c *Call, r Rehearsal) string {
 	return s + l.Pick(".", "。")
 }
 
+// viewable are the subjects a change can be compared on, before and after.
+var viewable = map[string]bool{
+	core.SubjectMeter: true, core.SubjectReminder: true, core.SubjectAccount: true, core.SubjectChannel: true,
+	core.SubjectAgent: true, core.SubjectSettings: true, core.SubjectProvider: true, core.SubjectIncident: true,
+	core.SubjectProposal: true,
+}
+
+func lowerFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToLower(s[:1]) + s[1:]
+}
+
 // count says a number of things in English: "1 field", "2 fields".
 func count(n int, one, many string) string {
 	if n == 1 {
@@ -466,6 +487,8 @@ func count(n int, one, many string) string {
 
 func forbidden(p Principal, op *Op) *Error {
 	switch {
+	case op.Keys && p.Agent != nil && p.Agent.MayPropose(op.Scope):
+		return notProposable(op)
 	case op.Audience == PeopleOnly:
 		return &Error{Code: CodeForbidden, Status: 403, Message: op.Name + " is for the person to do, not an agent",
 			Hint: "tell the person what you need decided; it waits for them in the dashboard"}
@@ -475,6 +498,14 @@ func forbidden(p Principal, op *Op) *Error {
 	return &Error{Code: CodeForbidden, Status: 403, Scope: op.Scope,
 		Message: fmt.Sprintf("%s needs the %s scope, which %s does not have", op.Name, op.Scope, p.Actor.Name),
 		Hint:    "ask the person to grant it under Settings → Agents, directly or by proposal; do not try another way around it"}
+}
+
+// notProposable refuses to put an operation that hands out or brings in
+// agents' keys to the person as a proposal.
+func notProposable(op *Op) *Error {
+	return &Error{Code: CodeForbidden, Status: 403, Scope: op.Scope,
+		Message: fmt.Sprintf("%s needs the %s scope held directly: it hands out or brings in agents' keys, and a key never passes through a proposal, which every agent can read", op.Name, op.Scope),
+		Hint:    "ask the person to do it themselves, in the dashboard's settings"}
 }
 
 func (o *Ops) unknown(name string) *Error {
