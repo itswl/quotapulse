@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -350,19 +351,38 @@ func (e *Engine) composeDigest(ctx context.Context, s core.Settings) (notify.Mes
 		msg.LinkLabel = l.Pick("Open QuotaPulse", "打开 QuotaPulse")
 	}
 
+	// What an agent asks the person comes first: only they can answer it.
+	// Then the problems, each with the agent that has it, if one does.
+	asks := notify.Section{Title: l.Pick("Asks you", "等你决定")}
 	attention := notify.Section{Title: l.Pick("Needs attention", "需要关注")}
 	for _, item := range overview.Attention {
-		if len(attention.Lines) == 8 {
-			attention.Lines = append(attention.Lines, l.Pick(
-				fmt.Sprintf("… and %d more", len(overview.Attention)-8), fmt.Sprintf("… 还有 %d 项", len(overview.Attention)-8)))
-			break
+		if item.Kind == core.IncidentApproval {
+			asks.Lines = append(asks.Lines, "• "+item.Headline)
+			continue
 		}
-		attention.Lines = append(attention.Lines, "• "+item.Headline)
+		line := "• " + item.Headline
+		if who := item.Assignee; who != nil && who.IsAgent() {
+			line += i18n.Sep + l.Pick(who.Name+" has it", who.Name+" 在处理")
+		}
+		attention.Lines = append(attention.Lines, line)
+	}
+	if len(asks.Lines) > 0 {
+		asks.Lines = atMost(l, asks.Lines, 8)
+		msg.Sections = append(msg.Sections, asks)
 	}
 	if len(attention.Lines) == 0 {
 		attention.Lines = []string{l.Pick("Nothing. All clear.", "没有，一切正常。")}
 	}
+	attention.Lines = atMost(l, attention.Lines, 8)
 	msg.Sections = append(msg.Sections, attention)
+
+	agents, err := e.agentsDigest(ctx, l, s, now)
+	if err != nil {
+		return notify.Message{}, err
+	}
+	if len(agents.Lines) > 0 {
+		msg.Sections = append(msg.Sections, agents)
+	}
 
 	if len(overview.Meters) > 0 {
 		section := notify.Section{Title: l.Pick("Meters", "额度")}
@@ -426,6 +446,105 @@ func (e *Engine) composeDigest(ctx context.Context, s core.Settings) (notify.Mes
 		msg.Sections = append(msg.Sections, upcoming)
 	}
 	return msg, nil
+}
+
+// agentsDigest says what the agents did over the digest's stretch — the day,
+// or the week — so the person sees the work they did not have to do, and
+// what was handed back to them. Without an agent there is nothing to say.
+func (e *Engine) agentsDigest(ctx context.Context, l i18n.Lang, s core.Settings, now time.Time) (notify.Section, error) {
+	section := notify.Section{Title: l.Pick("What agents did", "智能体做了什么")}
+	agents, err := e.store.Agents(ctx)
+	if err != nil {
+		return section, err
+	}
+	names, working := map[string]string{}, 0
+	for _, a := range agents {
+		names[a.ID] = a.Name
+		if a.Kind == core.AgentKindAgent {
+			working++
+		}
+	}
+	span := 24 * time.Hour
+	if s.Digest.Weekday != 0 {
+		span *= 7
+	}
+	tallies, err := e.store.TallyEvents(ctx, core.ActorAgent, now.Add(-span))
+	if err != nil {
+		return section, err
+	}
+	type work struct {
+		name                                 string
+		acked, handed, notes, asked, changed int
+	}
+	byAgent := map[string]*work{}
+	var order []string
+	for _, t := range tallies {
+		w := byAgent[t.Actor.ID]
+		if w == nil {
+			w = &work{name: names[t.Actor.ID]}
+			if w.name == "" { // removed since; its entries keep its name
+				w.name = t.Actor.Name
+			}
+			byAgent[t.Actor.ID] = w
+			order = append(order, t.Actor.ID)
+		}
+		switch t.Type {
+		case core.EventIncidentAcknowledged:
+			w.acked += t.Count
+		case core.EventIncidentHandedOver:
+			w.handed += t.Count
+		case core.EventIncidentNoted:
+			w.notes += t.Count
+		case core.EventProposalCreated:
+			w.asked += t.Count
+		default:
+			// Taking an incident, giving it away, withdrawing an ask: steps
+			// on the way to the outcomes above, not outcomes of their own.
+			if !strings.HasPrefix(t.Type, "incident.") && !strings.HasPrefix(t.Type, "proposal.") {
+				w.changed += t.Count
+			}
+		}
+	}
+	busiest := func(w *work) int { return w.acked + w.handed + w.notes + w.asked + w.changed }
+	sort.SliceStable(order, func(i, j int) bool { return busiest(byAgent[order[i]]) > busiest(byAgent[order[j]]) })
+	for _, id := range order {
+		w := byAgent[id]
+		var did []string
+		add := func(n int, en, zh string) {
+			if n > 0 {
+				did = append(did, l.Pick(en, fmt.Sprintf(zh, n)))
+			}
+		}
+		add(w.acked, "acknowledged "+several(w.acked, "problem"), "确认了 %d 个问题")
+		add(w.handed, "handed "+several(w.handed, "problem")+" to you", "转交给你 %d 个问题")
+		add(w.changed, "made "+several(w.changed, "change"), "做了 %d 处改动")
+		add(w.asked, "asked you for "+several(w.asked, "change"), "请你批准 %d 项改动")
+		add(w.notes, "left "+several(w.notes, "note"), "留言 %d 条")
+		if len(did) > 0 {
+			section.Lines = append(section.Lines, "**"+w.name+"** "+strings.Join(did, l.Pick(", ", "，")))
+		}
+	}
+	if len(section.Lines) == 0 && working > 0 {
+		section.Lines = []string{l.Pick("Nothing: no agent acted.", "没有，智能体没有任何动作。")}
+	}
+	return section, nil
+}
+
+// several is "1 problem" or "3 problems".
+func several(n int, one string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %ss", n, one)
+}
+
+// atMost keeps a list to a length the reader takes in at a glance.
+func atMost(l i18n.Lang, lines []string, most int) []string {
+	if len(lines) <= most {
+		return lines
+	}
+	rest := len(lines) - most
+	return append(lines[:most:most], l.Pick(fmt.Sprintf("… and %d more", rest), fmt.Sprintf("… 还有 %d 项", rest)))
 }
 
 func weekday(l i18n.Lang, d recur.Date) string {

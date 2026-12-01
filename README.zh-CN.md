@@ -52,7 +52,7 @@
 日常的问题：先行处理，能解决的解决掉并说明做了什么，剩下的附上留言转交给你——只有
 这时才会吵醒你。每个智能体能做什么由你决定：可以直接做、先问你、或者不行。它请你
 批准的变更会出现在「此刻」页上，事先演练过，逐项列出会改什么；谁做了什么、为什么，
-都在记录里。详见 [docs/agents.md](docs/agents.md)。
+都在记录里。详见 [docs/agents-and-the-person.md](docs/agents-and-the-person.md)。
 
 **什么都可以上报。** 平台没有接口？把数字推过来就行：`POST /api/v1/ingest`。
 上报的额度享有同样的预测和规则。
@@ -144,7 +144,7 @@ docker compose up -d
 
 让一个智能体**先行处理**，新问题就会先交给它：你的渠道会等几分钟，它处理掉了，就
 不会吵醒你。严重的问题无论如何都第一时间送到你手上。完整的模型见
-[docs/agents.md](docs/agents.md)。
+[docs/agents-and-the-person.md](docs/agents-and-the-person.md)。
 
 工具只说明自己返回什么。怎么用好 QuotaPulse——如实解读剩余天数、跑大任务前先查
 账户余量、把「妈妈的农历生日」转成正确的规则、处理并转交问题——写在一个 skill 里：
@@ -182,7 +182,7 @@ docker compose exec quotapulse /quotapulse export --secrets > backup.json
 
 ## 更多
 
-- [docs/agents.md](docs/agents.md) —— 在你旁边干活的智能体：权限、记录、问题归属、先行处理、先问再做
+- [docs/agents-and-the-person.md](docs/agents-and-the-person.md) —— 在你旁边干活的智能体：权限、记录、问题归属、先行处理、先问再做
 - [docs/operations.md](docs/operations.md) —— 全部操作，给智能体和脚本看
 - [docs/API.md](docs/API.md) —— HTTP 接口、Webhook 负载、Prometheus 指标
 - [docs/providers.md](docs/providers.md) —— 如何接入一个平台

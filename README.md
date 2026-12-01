@@ -60,7 +60,7 @@ your renewal dates, and take the routine problems itself: it answers first, deal
 with what it can, says what it did — and hands you the rest with a note, waking
 you only then. What it may do you decide per agent: directly, only by asking you
 first, or not at all. A change it asks for waits on your Now page, rehearsed, field
-by field; the log says who did what and why. See [docs/agents.md](docs/agents.md).
+by field; the log says who did what and why. See [docs/agents-and-the-person.md](docs/agents-and-the-person.md).
 
 **Anything can report in.** No API for it? Push the number:
 `POST /api/v1/ingest`. A pushed meter gets the same forecast and rules.
@@ -160,7 +160,7 @@ dashboard can do. The same operations answer over HTTP at
 
 Let one agent **answer first**, and new problems go to it before you: your
 channels wait a few minutes, and if it deals with the problem you are never woken.
-Critical news reaches you at once regardless. [docs/agents.md](docs/agents.md) has
+Critical news reaches you at once regardless. [docs/agents-and-the-person.md](docs/agents-and-the-person.md) has
 the whole model.
 
 The tools say what they return. How to work QuotaPulse — reading a runway honestly,
@@ -207,7 +207,7 @@ and saves everything that can be read without the credentials.
 
 ## More
 
-- [docs/agents.md](docs/agents.md) — agents beside you: grants, the log, owners, answering first, asking first
+- [docs/agents-and-the-person.md](docs/agents-and-the-person.md) — agents beside you: grants, the log, owners, answering first, asking first
 - [docs/operations.md](docs/operations.md) — every operation, for agents and scripts
 - [docs/API.md](docs/API.md) — the HTTP API, the webhook payload, Prometheus metrics
 - [docs/providers.md](docs/providers.md) — reading a platform

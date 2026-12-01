@@ -7,7 +7,7 @@ Everything anyone can ask of QuotaPulse or do to it is one of these
 operations. An agent calls them as MCP tools at `/mcp`, over HTTP at
 `POST /api/v1/ops/{name}` with the input as the JSON body, or from a shell
 with `quotapulse call {name} '{json}'`. The dashboard's own routes carry out
-the same operations under the same names. See [agents.md](agents.md) for how
+the same operations under the same names. See [agents-and-the-person.md](agents-and-the-person.md) for how
 they fit together.
 
 - **Scope** is what the caller needs: `read`, `act`, `ingest` or
