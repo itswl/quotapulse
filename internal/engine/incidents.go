@@ -255,10 +255,11 @@ func (e *Engine) announceAs(ctx context.Context, inc *core.Incident, event strin
 		quietUntil = s.Quiet.QuietUntil(e.now().In(s.Location())).UTC()
 	}
 	// The responder's hold: news of an operational incident it owns waits
-	// for it. Critical news never waits for anyone.
+	// for it. Critical news never waits for anyone, and nor does a message
+	// meant for some channels in particular.
 	var heldFor string
 	var holdUntil time.Time
-	if !urgent && (event == core.EventOpened || event == core.EventEscalated) && core.RespondsTo(inc.Kind) &&
+	if only == nil && !urgent && (event == core.EventOpened || event == core.EventEscalated) && core.RespondsTo(inc.Kind) &&
 		inc.Assignee != nil && inc.Assignee.IsAgent() && inc.Assignee.ID == s.Responder.Agent {
 		heldFor, holdUntil = inc.Assignee.ID, now.Add(s.Responder.Hold())
 	}

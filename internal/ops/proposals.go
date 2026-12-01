@@ -449,8 +449,15 @@ func (o *Ops) approveProposal(ctx context.Context, c *Call, in decideIn) (propos
 		return proposalOut{}, decided(p)
 	}
 	op, ok := o.byName[p.Op]
-	if !ok || p.Input == nil {
+	switch {
+	case !ok || p.Input == nil:
 		p.Error = "this build cannot carry it out: the operation is gone, or the input cannot be read"
+	case op.Keys:
+		// Asked for before such changes stopped being proposed: still not
+		// carried out, for the same reason.
+		p.Error = op.Name + " is never carried out from a proposal: it hands out or brings in agents' keys. Do it yourself in the dashboard"
+	}
+	if p.Error != "" {
 		if err := o.closeProposal(ctx, c, &p, core.ProposalFailed, core.EventProposalFailed, in.Note); err != nil {
 			return proposalOut{}, err
 		}
@@ -514,19 +521,27 @@ func (o *Ops) approveProposal(ctx context.Context, c *Call, in decideIn) (propos
 		return proposalOut{}, err
 	}
 	out, runErr := op.handle(ctx, ac, p.Input)
-	if runErr == nil {
-		_, runErr = o.write(ctx, ac)
-	}
+	// From here on the outcome is written down whatever happens to the
+	// request: the person closing the tab must not leave it approved with
+	// nothing to show for it.
+	after := context.WithoutCancel(ctx)
 	if runErr != nil {
 		why := AsError(runErr, o.log).Message
-		err = o.e.Atomic(ctx, func(ctx context.Context) error {
+		err = o.e.Atomic(after, func(ctx context.Context) error {
 			if err := o.e.FailApproved(ctx, &p, why); err != nil {
 				return err
 			}
 			return o.recordDecision(ctx, c, &p, core.EventProposalFailed, "")
 		})
 	} else {
-		err = o.e.SetProposalResult(ctx, &p, raw(out))
+		// The change was made: a log entry that cannot be written does not
+		// unmake it.
+		if _, err := o.write(after, ac); err != nil {
+			o.log.Error("could not write an approved change to the log", "op", op.Name, "error", err)
+		}
+		err = o.e.Atomic(after, func(ctx context.Context) error {
+			return o.e.SetProposalResult(ctx, &p, raw(out))
+		})
 	}
 	if err != nil {
 		return proposalOut{}, err

@@ -201,8 +201,8 @@ Date reminders are the person's own; you do not answer for them.
 50 seconds) sleeps until something happens and answers what did: problems
 opening, escalating and resolving, what others did, decisions on your
 proposals. Without `after` it reads on from where your last call left off, so
-you never see an entry twice; a call with `types` reads from there without
-moving it. A channel that wakes you — a webhook of yours,
+you never see an entry twice. With `types` it passes over the rest, and your
+place moves past them too: for a look at some types, use `list_activity`. A channel that wakes you — a webhook of yours,
 set up by the person — is told at once when a problem opens or is given to you.
 
 ## Change things
