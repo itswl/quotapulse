@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -183,7 +185,8 @@ func (e *Engine) DeleteAgent(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	defer e.lock(ctx)()
+	ctx, release := e.Hold(ctx)
+	defer release()
 	work, err := e.store.OpenIncidentsAssignedTo(ctx, a.Actor(""))
 	if err != nil {
 		return err
@@ -210,6 +213,9 @@ func (e *Engine) DeleteAgent(ctx context.Context, id string) error {
 	if err := e.dropResponder(ctx, id); err != nil {
 		return err
 	}
+	if err := e.withdrawFor(ctx, a); err != nil {
+		return err
+	}
 	if err := e.store.DeleteAgent(ctx, id); err != nil {
 		return err
 	}
@@ -230,11 +236,26 @@ func (e *Engine) dropResponder(ctx context.Context, id string) error {
 
 // Authenticate resolves an agent's key.
 func (e *Engine) Authenticate(ctx context.Context, key string) (core.Agent, bool) {
-	return e.store.Authenticate(ctx, key, e.now())
+	now := e.now()
+	a, ok := e.store.Resolve(ctx, key, now)
+	if !ok {
+		return a, false
+	}
+	// When it was last seen is worth a write but not a wait: behind an
+	// operation in progress — a long import — it is left for a later call.
+	if e.mu.TryLock() {
+		if err := e.store.Seen(ctx, a, now); err != nil {
+			e.log.Warn("could not note when an agent was seen", "error", err)
+		}
+		e.mu.Unlock()
+	}
+	return a, true
 }
 
-// SetCursor moves an agent's feed on.
+// SetCursor moves an agent's feed on. It waits its turn behind an operation
+// in progress rather than racing it for the database.
 func (e *Engine) SetCursor(ctx context.Context, id string, cursor int64) error {
+	defer e.lock(ctx)()
 	return e.store.SetCursor(ctx, id, cursor)
 }
 
@@ -374,12 +395,24 @@ func (e *Engine) Ack(ctx context.Context, id string, acked bool, by core.Actor) 
 		ref := by.Ref()
 		inc.AckedAt, inc.AckedBy = &now, &ref
 		if inc.Assignee != nil && inc.Assignee.IsAgent() {
-			if _, err := e.store.DropHeldFor(ctx, inc.ID, inc.Assignee.ID, "handled by "+by.Name+": nobody needed waking"); err != nil {
+			if _, err := e.store.DropHeldFor(ctx, inc.ID, inc.Assignee.ID, handledPrefix+by.Name+": nobody needed waking"); err != nil {
 				return inc, err
 			}
 		}
 	} else {
 		inc.AckedAt, inc.AckedBy = nil, nil
+		// An agent taking its acknowledgement back undoes what it spared the
+		// person: the messages held for it go out after all. The person
+		// taking one back is looking at the problem already.
+		if !by.IsPerson() {
+			restored, err := e.store.RestoreHeld(ctx, inc.ID, handledPrefix, now)
+			if err != nil {
+				return inc, err
+			}
+			if restored > 0 {
+				e.wakeAfter(ctx)
+			}
+		}
 	}
 	inc.UpdatedAt = now
 	if err := e.store.SaveIncident(ctx, inc); err != nil {
@@ -536,19 +569,69 @@ func (e *Engine) Proposals(ctx context.Context, f store.ProposalFilter) ([]core.
 	return e.store.Proposals(ctx, f)
 }
 
+// handledPrefix starts the reason a held message was dropped for because
+// the agent it was held for dealt with the problem. The dashboard reads the
+// agent's name after it.
+const handledPrefix = "handled by "
+
+// ErrDecided is the answer to deciding a proposal someone else decided
+// first. The proposal passed in is then updated to how it was decided.
+var ErrDecided = errors.New("this proposal was already decided")
+
 // Decide closes a proposal: approved and carried out (or failed), rejected,
-// or withdrawn. The approval incident on it resolves without a message —
-// whoever decided knows.
+// withdrawn or expired. The approval incident on it resolves without a
+// message — whoever decided knows. Only a pending proposal can be decided,
+// and only once, however many try at the same moment.
 func (e *Engine) Decide(ctx context.Context, p *core.Proposal, state string, by core.Actor, note string) error {
-	if !p.Open() {
-		return invalid("this proposal was already %s", p.State)
+	return e.settle(ctx, p, core.ProposalPending, state, by, note)
+}
+
+// FailApproved ends an approved proposal as failed: the change that reaches
+// outside QuotaPulse — and so was approved before it was made — did not work.
+func (e *Engine) FailApproved(ctx context.Context, p *core.Proposal, why string) error {
+	by := core.System
+	if p.DecidedBy != nil {
+		by = *p.DecidedBy
+	}
+	next := *p
+	next.Error = why
+	if err := e.settle(ctx, &next, core.ProposalApproved, core.ProposalFailed, by, p.DecisionNote); err != nil {
+		*p = next
+		return err
+	}
+	*p = next
+	return nil
+}
+
+// SetProposalResult keeps what a carried-out proposal answered.
+func (e *Engine) SetProposalResult(ctx context.Context, p *core.Proposal, result json.RawMessage) error {
+	next := *p
+	next.Result, next.UpdatedAt = result, e.stamp()
+	if err := e.store.DecideProposal(ctx, next, p.State); err != nil {
+		return err
+	}
+	*p = next
+	return nil
+}
+
+func (e *Engine) settle(ctx context.Context, p *core.Proposal, from, to string, by core.Actor, note string) error {
+	if p.State != from {
+		return fmt.Errorf("%w: it is %s", ErrDecided, p.State)
 	}
 	now := e.stamp()
 	ref := by.Ref()
-	p.State, p.DecidedBy, p.DecidedAt, p.DecisionNote, p.UpdatedAt = state, &ref, &now, strings.TrimSpace(note), now
-	if err := e.store.SaveProposal(ctx, p); err != nil {
+	next := *p
+	next.State, next.DecidedBy, next.DecidedAt, next.DecisionNote, next.UpdatedAt = to, &ref, &now, strings.TrimSpace(note), now
+	switch err := e.store.DecideProposal(ctx, next, from); {
+	case errors.Is(err, store.ErrStale):
+		if fresh, err := e.store.Proposal(ctx, p.ID); err == nil {
+			*p = fresh
+		}
+		return fmt.Errorf("%w: it is %s", ErrDecided, p.State)
+	case err != nil:
 		return err
 	}
+	*p = next
 	return e.judgeProposal(ctx, *p, nil)
 }
 
@@ -589,13 +672,50 @@ func (e *Engine) ExpireProposals(ctx context.Context) error {
 			}
 			_, err := e.Record(ctx, core.Event{
 				Type: core.EventProposalExpired, SubjectType: core.SubjectProposal, SubjectID: p.ID,
-				SubjectName: p.Agent.Name, Data: map[string]any{"op": p.Op, "agent": p.Agent.Name},
+				SubjectName: p.SubjectName, Data: e.proposalData(ctx, p),
 			})
 			return err
 		})
-		if err != nil {
+		// The person may have decided it since the list was read.
+		if err != nil && !errors.Is(err, ErrDecided) {
 			return err
 		}
 	}
 	return nil
+}
+
+// withdrawFor closes the proposals a removed agent was waiting on: nobody
+// is left to carry them out for.
+func (e *Engine) withdrawFor(ctx context.Context, a core.Agent) error {
+	pending, err := e.store.Proposals(ctx, store.ProposalFilter{State: core.ProposalPending, AgentID: a.ID, Limit: 500})
+	if err != nil {
+		return err
+	}
+	for _, p := range pending {
+		if err := e.Decide(ctx, &p, core.ProposalWithdrawn, core.System, "the agent was removed"); err != nil {
+			return err
+		}
+		if _, err := e.Record(ctx, core.Event{
+			Type: core.EventProposalWithdrawn, SubjectType: core.SubjectProposal, SubjectID: p.ID,
+			SubjectName: p.SubjectName, Note: "the agent was removed", Data: e.proposalData(ctx, p),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// proposalData is what a log entry about a proposal QuotaPulse closed itself
+// says of it: the operation in words, as its approval incident put them.
+func (e *Engine) proposalData(ctx context.Context, p core.Proposal) map[string]any {
+	data := map[string]any{"op": p.Op, "agent": p.Agent.Name, "subject": p.SubjectName, "state": p.State}
+	asks, err := e.store.Incidents(ctx, store.IncidentFilter{SubjectType: core.SubjectProposal, SubjectID: p.ID, Limit: 1})
+	if err == nil && len(asks) > 0 {
+		for _, key := range []string{"title", "title_zh"} {
+			if v, ok := asks[0].Data[key].(string); ok && v != "" {
+				data[key] = v
+			}
+		}
+	}
+	return data
 }

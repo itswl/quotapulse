@@ -471,7 +471,7 @@ func Import(ctx context.Context, e *engine.Engine, b Bundle, opts ImportOptions)
 		}
 	}
 
-	channelIDs := map[string]string{}
+	channelIDs, createdChannels := map[string]string{}, map[string]bool{}
 	existingChannels, err := st.Channels(ctx)
 	if err != nil {
 		return report, err
@@ -514,6 +514,7 @@ func Import(ctx context.Context, e *engine.Engine, b Bundle, opts ImportOptions)
 			return report, err
 		}
 		channelIDs[strings.ToLower(c.Name)] = channel.ID
+		createdChannels[channel.ID] = true
 		report.created("channels")
 	}
 
@@ -678,7 +679,7 @@ func Import(ctx context.Context, e *engine.Engine, b Bundle, opts ImportOptions)
 		agentIDs[strings.ToLower(a.Name)] = agent.ID
 		report.created("agents")
 	}
-	if err := relinkAgents(ctx, st, b, agentIDs); err != nil {
+	if err := relinkAgents(ctx, st, b, agentIDs, createdChannels, opts.Settings); err != nil {
 		return report, err
 	}
 
@@ -718,9 +719,7 @@ func Import(ctx context.Context, e *engine.Engine, b Bundle, opts ImportOptions)
 	if err := e.EvaluateReminders(ctx); err != nil {
 		return report, err
 	}
-	e.Changes().Publish(engine.ChangedMeters)
-	e.Changes().Publish(engine.ChangedReminders)
-	e.Changes().Publish(engine.ChangedSettings)
+	e.Changed(ctx, engine.ChangedMeters, engine.ChangedReminders, engine.ChangedSettings)
 	return report, nil
 }
 
@@ -767,8 +766,11 @@ func (b Bundle) allAgents() []Agent {
 }
 
 // relinkAgents points what names an agent — a channel that wakes one, the
-// first responder — at the agent as it was imported.
-func relinkAgents(ctx context.Context, st *store.Store, b Bundle, agentIDs map[string]string) error {
+// first responder — at the agent as it was imported. Only what the import
+// made itself: a channel of the same name that was already here is the
+// person's own, and the responder is a setting, taken only with the rest.
+func relinkAgents(ctx context.Context, st *store.Store, b Bundle, agentIDs map[string]string,
+	createdChannels map[string]bool, withSettings bool) error {
 	if len(agentIDs) == 0 {
 		return nil
 	}
@@ -784,7 +786,7 @@ func relinkAgents(ctx context.Context, st *store.Store, b Bundle, agentIDs map[s
 			return err
 		}
 		for _, c := range channels {
-			if id := wakes[strings.ToLower(c.Name)]; id != "" && c.AgentID == "" {
+			if id := wakes[strings.ToLower(c.Name)]; id != "" && c.AgentID == "" && createdChannels[c.ID] {
 				c.AgentID = id
 				if err := st.UpdateChannel(ctx, c, c.UpdatedAt); err != nil {
 					return err
@@ -792,7 +794,7 @@ func relinkAgents(ctx context.Context, st *store.Store, b Bundle, agentIDs map[s
 			}
 		}
 	}
-	if id := agentIDs[strings.ToLower(b.Responder)]; id != "" {
+	if id := agentIDs[strings.ToLower(b.Responder)]; id != "" && withSettings {
 		settings, err := st.Settings(ctx)
 		if err != nil {
 			return err

@@ -122,6 +122,15 @@ func (e *Engine) changed(ctx context.Context, topic string) {
 	e.store.AfterCommit(ctx, func() { e.hub.Publish(topic) })
 }
 
+// Changed tells the dashboard that parts of the picture are stale, once the
+// operation it is part of is committed: what a caller outside the engine
+// changed through the store.
+func (e *Engine) Changed(ctx context.Context, topics ...string) {
+	for _, topic := range topics {
+		e.changed(ctx, topic)
+	}
+}
+
 // lockKey marks a context whose call chain holds the engine's lock.
 type lockKey struct{}
 
