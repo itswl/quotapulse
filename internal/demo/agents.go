@@ -23,15 +23,6 @@ type cast struct {
 	ops, coding ops.Principal
 }
 
-// the cast, once arrived; read by agentsAtWork.
-func (w *World) principal(ctx context.Context, o *ops.Ops, id string) (ops.Principal, error) {
-	a, err := o.Engine().Agent(ctx, id)
-	if err != nil {
-		return ops.Principal{}, err
-	}
-	return ops.AgentPrincipal(a, core.ViaMCP), nil
-}
-
 func (w *World) call(ctx context.Context, o *ops.Ops, p ops.Principal, op string, input map[string]any, into any) error {
 	raw, _ := json.Marshal(input)
 	res, err := o.Do(ctx, p, op, raw, ops.Options{Lang: w.lang})
