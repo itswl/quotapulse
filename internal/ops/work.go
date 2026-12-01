@@ -115,7 +115,7 @@ type changesIn struct {
 	After *int64   `json:"after,omitempty" jsonschema:"read on from this entry id; without it, an agent reads on from where its last call to changes left off, and the person from now"`
 	Wait  int      `json:"wait,omitempty" jsonschema:"when nothing has happened yet, wait up to this many seconds for something to, 0-50; 0 answers at once"`
 	Limit int      `json:"limit,omitempty" jsonschema:"at most this many entries, 1-200 (default 50)"`
-	Types []string `json:"types,omitempty" jsonschema:"only entries of these types; one ending in a dot is a family: incident., proposal., date. A read with types leaves the place kept for you where it was, so what it leaves out is still news to a read without them"`
+	Types []string `json:"types,omitempty" jsonschema:"only entries of these types; one ending in a dot is a family: incident., proposal., date. The rest are passed over, and your place moves past them too: to look at some types and leave your place alone, pass after, or use list_activity"`
 }
 
 type changesOut struct {
@@ -155,9 +155,7 @@ func (o *Ops) changes(ctx context.Context, c *Call, in changesIn) (changesOut, e
 		if err != nil {
 			return changesOut{}, err
 		}
-		// Only a read of everything moves the agent's place: one that picked
-		// some types would skip the rest for good.
-		after, keep = a.Cursor, len(in.Types) == 0
+		after, keep = a.Cursor, true
 	default:
 		if after, err = o.e.LastEventID(ctx); err != nil {
 			return changesOut{}, err

@@ -21,6 +21,13 @@ const pushKeysName = "push.vapid"
 // pushKeys returns the key pair browsers subscribe with, creating it the
 // first time anything needs it.
 func (e *Engine) pushKeys(ctx context.Context) (notify.VAPID, error) {
+	if keys, ok := e.sender.VAPID(); ok {
+		return keys, nil
+	}
+	// Loading or making the pair waits behind an operation in progress: an
+	// import may be bringing one in, and only one pair can be in use.
+	ctx, release := e.Hold(ctx)
+	defer release()
 	e.pushMu.Lock()
 	defer e.pushMu.Unlock()
 	if keys, ok := e.sender.VAPID(); ok {
@@ -174,11 +181,12 @@ func (e *Engine) SubscribePush(ctx context.Context, name string, sub PushSubscri
 // forgetBrowser removes a browser channel whose subscription the push
 // service says is gone: the browser unsubscribed, or was uninstalled.
 func (e *Engine) forgetBrowser(ctx context.Context, channel core.Channel) {
+	unlock := e.lock(ctx)
 	if err := e.store.DeleteChannel(ctx, channel.ID); err != nil {
+		unlock()
 		e.log.Error("could not remove an expired browser channel", "channel", channel.Name, "error", err)
 		return
 	}
-	unlock := e.lock(ctx)
 	_ = e.closeSubject(ctx, core.SubjectChannel, channel.ID)
 	unlock()
 	e.log.Info("removed a browser channel whose subscription expired", "channel", channel.Name)

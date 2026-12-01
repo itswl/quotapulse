@@ -400,17 +400,14 @@ func (e *Engine) Ack(ctx context.Context, id string, acked bool, by core.Actor) 
 			}
 		}
 	} else {
+		was := inc.AckedBy
 		inc.AckedAt, inc.AckedBy = nil, nil
-		// An agent taking its acknowledgement back undoes what it spared the
-		// person: the messages held for it go out after all. The person
-		// taking one back is looking at the problem already.
-		if !by.IsPerson() {
-			restored, err := e.store.RestoreHeld(ctx, inc.ID, handledPrefix, now)
-			if err != nil {
+		// An agent taking back what an agent acknowledged undoes what that
+		// spared the person. The person taking one back is looking at the
+		// problem already.
+		if was != nil && was.IsAgent() && !by.IsPerson() {
+			if err := e.tellIfUntold(ctx, &inc); err != nil {
 				return inc, err
-			}
-			if restored > 0 {
-				e.wakeAfter(ctx)
 			}
 		}
 	}
@@ -573,6 +570,45 @@ func (e *Engine) Proposals(ctx context.Context, f store.ProposalFilter) ([]core.
 // the agent it was held for dealt with the problem. The dashboard reads the
 // agent's name after it.
 const handledPrefix = "handled by "
+
+// tellIfUntold tells the person of an open incident that nothing has told
+// them of — an agent dealt with it in its hold and has now taken that back —
+// unless they have had a hand in it themselves. Quiet hours still apply; the
+// responder's hold does not: the agent had its turn.
+func (e *Engine) tellIfUntold(ctx context.Context, inc *core.Incident) error {
+	told, err := e.store.PeopleTold(ctx, inc.ID)
+	if err != nil || told {
+		return err
+	}
+	theirs, err := e.store.Events(ctx, store.EventFilter{IncidentID: inc.ID, ActorKind: core.ActorPerson, Limit: 1})
+	if err != nil || len(theirs) > 0 {
+		return err
+	}
+	sub := subjectOf(*inc)
+	if inc.SubjectType == core.SubjectMeter {
+		if m, err := e.store.Meter(ctx, inc.SubjectID); err == nil {
+			sub.Muted = m.MutedUntil != nil && m.MutedUntil.After(e.now())
+		}
+	}
+	s, err := e.store.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	channels, err := e.store.Channels(ctx)
+	if err != nil {
+		return err
+	}
+	people := map[string]bool{}
+	for _, ch := range channels {
+		if ch.Enabled && !ch.ForAgent() && ch.Wants(core.TopicOf(inc.Kind), inc.Severity) {
+			people[ch.ID] = true
+		}
+	}
+	if len(people) > 0 {
+		e.announceAs(ctx, inc, core.EventOpened, sub, s, people, core.Actor{}, "")
+	}
+	return nil
+}
 
 // ErrDecided is the answer to deciding a proposal someone else decided
 // first. The proposal passed in is then updated to how it was decided.

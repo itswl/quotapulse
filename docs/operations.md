@@ -51,7 +51,7 @@ scope `read` · reads
 | --- | --- | --- |
 | `after` | integer | read on from this entry id; without it, an agent reads on from where its last call to changes left off, and the person from now |
 | `limit` | integer | at most this many entries, 1-200 (default 50) |
-| `types` | list of string | only entries of these types; one ending in a dot is a family: incident., proposal., date. A read with types leaves the place kept for you where it was, so what it leaves out is still news to a read without them |
+| `types` | list of string | only entries of these types; one ending in a dot is a family: incident., proposal., date. The rest are passed over, and your place moves past them too: to look at some types and leave your place alone, pass after, or use list_activity |
 | `wait` | integer | when nothing has happened yet, wait up to this many seconds for something to, 0-50; 0 answers at once |
 
 ### `list_activity`

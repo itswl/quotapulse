@@ -193,7 +193,11 @@ func (e *Engine) TestChannel(ctx context.Context, id string) error {
 	if sendErr != nil {
 		d.Status, d.LastError, d.SentAt = core.DeliveryFailed, sendErr.Error(), nil
 	}
-	if err := e.store.Enqueue(ctx, &d); err != nil {
+	// Written down behind any operation in progress, not raced against it.
+	unlock := e.lock(ctx)
+	err = e.store.Enqueue(ctx, &d)
+	unlock()
+	if err != nil {
 		return err
 	}
 	e.changed(ctx, ChangedActivity)
