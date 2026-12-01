@@ -11,7 +11,7 @@ import (
 	"github.com/itswl/quotapulse/internal/core"
 )
 
-const channelColumns = `id, name, type, config, topics, min_severity, enabled, created_at, updated_at`
+const channelColumns = `id, name, type, config, topics, min_severity, enabled, agent_id, created_at, updated_at`
 
 func (s *Store) scanChannel(row interface{ Scan(...any) error }) (core.Channel, error) {
 	var (
@@ -21,7 +21,7 @@ func (s *Store) scanChannel(row interface{ Scan(...any) error }) (core.Channel, 
 		enabled          int
 		created, updated int64
 	)
-	err := row.Scan(&c.ID, &c.Name, &c.Type, &sealed, &topics, &severity, &enabled, &created, &updated)
+	err := row.Scan(&c.ID, &c.Name, &c.Type, &sealed, &topics, &severity, &enabled, &c.AgentID, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
 	}
@@ -81,9 +81,9 @@ func (s *Store) CreateChannel(ctx context.Context, c *core.Channel, now time.Tim
 	}
 	c.CreatedAt, c.UpdatedAt = now.UTC().Truncate(time.Second), now.UTC().Truncate(time.Second)
 	_, err = s.q(ctx).ExecContext(ctx, `INSERT INTO channels
-		(id, name, type, config, topics, min_severity, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Name, c.Type, sealed, mustJSON(c.Topics), string(c.MinSeverity), boolInt(c.Enabled),
+		(id, name, type, config, topics, min_severity, enabled, agent_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Name, c.Type, sealed, mustJSON(c.Topics), string(c.MinSeverity), boolInt(c.Enabled), c.AgentID,
 		unix(c.CreatedAt), unix(c.UpdatedAt))
 	return conflict(err)
 }
@@ -95,9 +95,10 @@ func (s *Store) UpdateChannel(ctx context.Context, c core.Channel, now time.Time
 		return err
 	}
 	return affected(s.q(ctx).ExecContext(ctx, `UPDATE channels SET
-		name = ?, type = ?, config = ?, topics = ?, min_severity = ?, enabled = ?, updated_at = ?
+		name = ?, type = ?, config = ?, topics = ?, min_severity = ?, enabled = ?, agent_id = ?, updated_at = ?
 		WHERE id = ?`,
-		c.Name, c.Type, sealed, mustJSON(c.Topics), string(c.MinSeverity), boolInt(c.Enabled), unix(now), c.ID))
+		c.Name, c.Type, sealed, mustJSON(c.Topics), string(c.MinSeverity), boolInt(c.Enabled), c.AgentID,
+		unix(now), c.ID))
 }
 
 // DeleteChannel removes a channel. Its past deliveries stay as history;
@@ -116,7 +117,7 @@ func (s *Store) DeleteChannel(ctx context.Context, id string) error {
 // ---------- deliveries ----------
 
 const deliveryColumns = `id, incident_id, event, channel_id, channel, message, status, attempts,
-	not_before, last_error, created_at, sent_at`
+	not_before, last_error, created_at, sent_at, held_for`
 
 func scanDelivery(row interface{ Scan(...any) error }) (core.Delivery, error) {
 	var (
@@ -126,7 +127,7 @@ func scanDelivery(row interface{ Scan(...any) error }) (core.Delivery, error) {
 		sent               sql.NullInt64
 	)
 	err := row.Scan(&d.ID, &d.IncidentID, &d.Event, &d.ChannelID, &d.Channel, &message, &d.Status, &d.Attempts,
-		&notBefore, &d.LastError, &created, &sent)
+		&notBefore, &d.LastError, &created, &sent, &d.HeldFor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -161,10 +162,11 @@ func (s *Store) Enqueue(ctx context.Context, d *core.Delivery) error {
 		d.Status = core.DeliveryPending
 	}
 	result, err := s.q(ctx).ExecContext(ctx, `INSERT INTO deliveries
-		(incident_id, event, channel_id, channel, message, status, attempts, not_before, last_error, created_at, sent_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(incident_id, event, channel_id, channel, message, status, attempts, not_before, last_error, created_at,
+		 sent_at, held_for)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.IncidentID, d.Event, d.ChannelID, d.Channel, string(d.Message), d.Status, d.Attempts,
-		unix(d.NotBefore), d.LastError, unix(d.CreatedAt), unixPtr(d.SentAt))
+		unix(d.NotBefore), d.LastError, unix(d.CreatedAt), unixPtr(d.SentAt), d.HeldFor)
 	if err != nil {
 		return err
 	}
@@ -231,6 +233,20 @@ func (s *Store) Deliveries(ctx context.Context, f DeliveryFilter) ([]core.Delive
 func (s *Store) DropPendingFor(ctx context.Context, incidentID, reason string) (int, error) {
 	result, err := s.q(ctx).ExecContext(ctx, `UPDATE deliveries SET status = ?, last_error = ?
 		WHERE incident_id = ? AND status = ?`, core.DeliveryDropped, reason, incidentID, core.DeliveryPending)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := result.RowsAffected()
+	return int(n), nil
+}
+
+// DropHeldFor drops what is still held back for an agent about an incident:
+// the first responder dealt with it, so nobody needs waking. It returns how
+// many messages that spared.
+func (s *Store) DropHeldFor(ctx context.Context, incidentID, agentID, reason string) (int, error) {
+	result, err := s.q(ctx).ExecContext(ctx, `UPDATE deliveries SET status = ?, last_error = ?
+		WHERE incident_id = ? AND held_for = ? AND status = ?`,
+		core.DeliveryDropped, reason, incidentID, agentID, core.DeliveryPending)
 	if err != nil {
 		return 0, err
 	}

@@ -237,6 +237,15 @@ const (
 	SubjectAccount  = "account"
 	SubjectReminder = "reminder"
 	SubjectChannel  = "channel"
+	// SubjectProposal is a change an agent asked for; the incident on it is
+	// the person being asked.
+	SubjectProposal = "proposal"
+	// The rest are what a log entry can be about besides those.
+	SubjectIncident = "incident"
+	SubjectAgent    = "agent"
+	SubjectProvider = "provider"
+	SubjectSettings = "settings"
+	SubjectSystem   = "system"
 )
 
 // Incident kinds.
@@ -247,6 +256,7 @@ const (
 	IncidentFailing  = "failing"  // an account cannot be sampled
 	IncidentDue      = "due"      // a reminder's date is near
 	IncidentDelivery = "delivery" // a channel keeps failing to deliver
+	IncidentApproval = "approval" // an agent asks the person to approve a change
 )
 
 // Reasons a level incident is open, from most to least pressing.
@@ -290,6 +300,13 @@ type Incident struct {
 	AckedAt     *time.Time `json:"acked_at"`
 	NotifiedAt  *time.Time `json:"notified_at"`
 	NotifyCount int        `json:"notify_count"`
+
+	// Assignee is who owns the incident — the person or an agent — and
+	// nil while nobody does.
+	Assignee   *Actor     `json:"assignee"`
+	AssignedAt *time.Time `json:"assigned_at"`
+	// AckedBy is who acknowledged it.
+	AckedBy *Actor `json:"acked_by"`
 }
 
 // Topics let a channel choose what it wants to hear about.
@@ -329,10 +346,18 @@ type Channel struct {
 	Topics      []string `json:"topics"`
 	MinSeverity Severity `json:"min_severity"`
 	Enabled     bool     `json:"enabled"`
+	// AgentID makes the channel an agent's: how that agent is woken. It
+	// hears at once, through quiet hours and the responder's hold, and it
+	// is told when an incident is assigned to its agent. Empty for a
+	// channel people read.
+	AgentID string `json:"agent_id"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
+
+// ForAgent reports whether the channel is an agent's rather than people's.
+func (c Channel) ForAgent() bool { return c.AgentID != "" }
 
 // Wants reports whether the channel should receive a message.
 func (c Channel) Wants(topic string, severity Severity) bool {
@@ -355,6 +380,12 @@ const (
 	EventResolved  = "resolved"
 	EventDigest    = "digest"
 	EventTest      = "test"
+	// EventHandoff is an agent handing an incident to the person, with a
+	// note: it could not, or should not, finish it alone.
+	EventHandoff = "handoff"
+	// EventAssigned tells an agent's channel that an incident is now its
+	// agent's to handle.
+	EventAssigned = "assigned"
 )
 
 // Delivery statuses.
@@ -383,13 +414,18 @@ type Delivery struct {
 	LastError string          `json:"last_error"`
 	CreatedAt time.Time       `json:"created_at"`
 	SentAt    *time.Time      `json:"sent_at"`
+	// HeldFor is the agent a message to people was held back for: the
+	// first responder, given a few minutes to deal with the incident
+	// before anyone is woken.
+	HeldFor string `json:"held_for"`
 }
 
-// Token scopes.
+// Scopes say what an agent may do.
 const (
 	// ScopeRead sees everything except credentials.
 	ScopeRead = "read"
-	// ScopeAct acknowledges, snoozes and completes, and manages reminders.
+	// ScopeAct handles incidents — acknowledging, taking, handing over —
+	// manages dates, mutes meters and asks for fresh readings.
 	ScopeAct = "act"
 	// ScopeIngest pushes readings.
 	ScopeIngest = "ingest"
@@ -399,32 +435,6 @@ const (
 
 // Scopes lists every scope.
 var Scopes = []string{ScopeRead, ScopeAct, ScopeIngest, ScopeAdmin}
-
-// Token is an API credential for a script or an agent. Only its hash is kept.
-type Token struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Prefix     string     `json:"prefix"`
-	Scopes     []string   `json:"scopes"`
-	ExpiresAt  *time.Time `json:"expires_at"`
-	LastUsedAt *time.Time `json:"last_used_at"`
-	CreatedAt  time.Time  `json:"created_at"`
-}
-
-// Allows reports whether the token carries a scope; admin carries them all.
-func (t Token) Allows(scope string) bool {
-	for _, s := range t.Scopes {
-		if s == scope || s == ScopeAdmin {
-			return true
-		}
-	}
-	return false
-}
-
-// Expired reports whether the token is past its expiry.
-func (t Token) Expired(now time.Time) bool {
-	return t.ExpiresAt != nil && !now.Before(*t.ExpiresAt)
-}
 
 const idAlphabet = "0123456789abcdefghjkmnpqrstvwxyz" // Crockford base32, lowercase
 

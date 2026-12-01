@@ -1,4 +1,4 @@
-package mcp
+package ops
 
 import (
 	"context"
@@ -26,22 +26,22 @@ type listMetersOut struct {
 	Meters []Meter `json:"meters"`
 }
 
-func (t *tools) listMeters(ctx context.Context, in listMetersIn) (listMetersOut, error) {
+func (o *Ops) listMeters(ctx context.Context, c *Call, in listMetersIn) (listMetersOut, error) {
 	if in.Kind != "" && !core.Kind(in.Kind).Valid() {
 		return listMetersOut{}, &engine.InvalidError{Reason: "kind must be balance, quota or counter"}
 	}
-	views, settings, err := t.meters(ctx)
+	views, settings, err := o.meters(ctx, c)
 	if err != nil {
 		return listMetersOut{}, err
 	}
-	now := t.e.Now()
+	now := o.e.Now()
 	out := listMetersOut{Context: Context{Now: now.UTC(), Timezone: settings.Timezone}, Meters: []Meter{}}
 	query := strings.ToLower(strings.TrimSpace(in.Query))
 	for _, v := range views {
 		if v.Hidden || (in.Kind != "" && string(v.Kind) != in.Kind) {
 			continue
 		}
-		m := meterOf(v, i18n.Of(t.lang), now)
+		m := meterOf(v, i18n.Of(c.Lang), now)
 		if query != "" && !strings.Contains(strings.ToLower(m.Name+" "+m.Account+" "+m.Provider), query) {
 			continue
 		}
@@ -50,22 +50,22 @@ func (t *tools) listMeters(ctx context.Context, in listMetersIn) (listMetersOut,
 	return out, nil
 }
 
-func (t *tools) meters(ctx context.Context) ([]engine.MeterView, core.Settings, error) {
-	settings, err := t.e.Settings(ctx)
+func (o *Ops) meters(ctx context.Context, c *Call) ([]engine.MeterView, core.Settings, error) {
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return nil, settings, err
 	}
-	views, err := t.e.Meters(ctx, t.lang)
+	views, err := o.e.Meters(ctx, c.Lang)
 	return views, settings, err
 }
 
 // findMeter resolves an id, or a name that matches exactly one meter.
-func (t *tools) findMeter(ctx context.Context, ref string) (engine.MeterView, error) {
+func (o *Ops) lookupMeter(ctx context.Context, c *Call, ref string) (engine.MeterView, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return engine.MeterView{}, &engine.InvalidError{Reason: "meter is required: an id or a name from list_meters"}
 	}
-	views, _, err := t.meters(ctx)
+	views, _, err := o.meters(ctx, c)
 	if err != nil {
 		return engine.MeterView{}, err
 	}
@@ -82,9 +82,13 @@ func (t *tools) findMeter(ctx context.Context, ref string) (engine.MeterView, er
 	case 1:
 		return matches[0], nil
 	case 0:
-		return engine.MeterView{}, &engine.InvalidError{Reason: fmt.Sprintf("no meter is called %q; see list_meters", ref)}
+		return engine.MeterView{}, notFound("meter", ref, "see list_meters")
 	}
-	return engine.MeterView{}, &engine.InvalidError{Reason: fmt.Sprintf("%d meters match %q; use the id", len(matches), ref)}
+	err = &Error{Code: CodeAmbiguous, Status: 409, Message: fmt.Sprintf("%d meters match %q", len(matches), ref), Hint: "use the id"}
+	for _, v := range matches {
+		err.(*Error).Matches = append(err.(*Error).Matches, Match{ID: v.ID, Name: v.Display})
+	}
+	return engine.MeterView{}, err
 }
 
 // seriesRanges is how far back a meter's history can be read.
@@ -111,16 +115,16 @@ type getMeterOut struct {
 	TopUps    []topUp      `json:"top_ups" jsonschema:"recent top-ups, oldest first; empty for a quota"`
 }
 
-func (t *tools) getMeter(ctx context.Context, in getMeterIn) (getMeterOut, error) {
-	view, err := t.findMeter(ctx, in.Meter)
+func (o *Ops) getMeter(ctx context.Context, c *Call, in getMeterIn) (getMeterOut, error) {
+	view, err := o.findMeter(ctx, c, in.Meter)
 	if err != nil {
 		return getMeterOut{}, err
 	}
-	return t.meterDetail(ctx, view, in)
+	return o.meterDetail(ctx, c, view, in)
 }
 
 // meterDetail is what get_meter and update_meter answer with.
-func (t *tools) meterDetail(ctx context.Context, view engine.MeterView, in getMeterIn) (getMeterOut, error) {
+func (o *Ops) meterDetail(ctx context.Context, c *Call, view engine.MeterView, in getMeterIn) (getMeterOut, error) {
 	if in.Days < 0 || in.Days > 366 {
 		return getMeterOut{}, &engine.InvalidError{Reason: "days must be between 1 and 366"}
 	}
@@ -134,14 +138,14 @@ func (t *tools) meterDetail(ctx context.Context, view engine.MeterView, in getMe
 	case !seriesRanges[rangeName]:
 		return getMeterOut{}, &engine.InvalidError{Reason: "range must be one of 24h, 7d, 30d, 90d, 1y"}
 	}
-	settings, err := t.e.Settings(ctx)
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return getMeterOut{}, err
 	}
-	now := t.e.Now()
+	now := o.e.Now()
 	out := getMeterOut{
 		Context: Context{Now: now.UTC(), Timezone: settings.Timezone},
-		Meter:   meterOf(view, i18n.Of(t.lang), now), Rules: view.Rules, Incidents: []Incident{}, Daily: []dailySpend{}, TopUps: []topUp{},
+		Meter:   meterOf(view, i18n.Of(c.Lang), now), Rules: view.Rules, Incidents: []Incident{}, Daily: []dailySpend{}, TopUps: []topUp{},
 	}
 	for _, inc := range view.Incidents {
 		out.Incidents = append(out.Incidents, incidentOf(inc))
@@ -149,7 +153,7 @@ func (t *tools) meterDetail(ctx context.Context, view engine.MeterView, in getMe
 	if view.Kind == core.Quota {
 		return out, nil
 	}
-	series, err := t.e.Series(ctx, view.ID, rangeName, t.lang)
+	series, err := o.e.Series(ctx, view.ID, rangeName, c.Lang)
 	if err != nil {
 		return out, err
 	}
@@ -189,8 +193,8 @@ type meterOut struct {
 	Meter Meter `json:"meter"`
 }
 
-func (t *tools) muteMeter(ctx context.Context, in muteMeterIn) (meterOut, error) {
-	view, err := t.findMeter(ctx, in.Meter)
+func (o *Ops) muteMeter(ctx context.Context, c *Call, in muteMeterIn) (meterOut, error) {
+	view, err := o.findMeter(ctx, c, in.Meter)
 	if err != nil {
 		return meterOut{}, err
 	}
@@ -198,31 +202,31 @@ func (t *tools) muteMeter(ctx context.Context, in muteMeterIn) (meterOut, error)
 	if err != nil {
 		return meterOut{}, &engine.InvalidError{Reason: "until must be an RFC 3339 time in the future"}
 	}
-	view, err = t.e.MuteMeter(ctx, view.ID, &until, t.lang)
+	view, err = o.e.MuteMeter(ctx, view.ID, &until, c.Lang)
 	if err != nil {
 		return meterOut{}, err
 	}
-	return t.meterResult(ctx, view)
+	return o.meterResult(ctx, c, view)
 }
 
-func (t *tools) unmuteMeter(ctx context.Context, in meterRefIn) (meterOut, error) {
-	view, err := t.findMeter(ctx, in.Meter)
+func (o *Ops) unmuteMeter(ctx context.Context, c *Call, in meterRefIn) (meterOut, error) {
+	view, err := o.findMeter(ctx, c, in.Meter)
 	if err != nil {
 		return meterOut{}, err
 	}
-	view, err = t.e.MuteMeter(ctx, view.ID, nil, t.lang)
+	view, err = o.e.MuteMeter(ctx, view.ID, nil, c.Lang)
 	if err != nil {
 		return meterOut{}, err
 	}
-	return t.meterResult(ctx, view)
+	return o.meterResult(ctx, c, view)
 }
 
-func (t *tools) meterResult(ctx context.Context, view engine.MeterView) (meterOut, error) {
-	settings, err := t.e.Settings(ctx)
+func (o *Ops) meterResult(ctx context.Context, c *Call, view engine.MeterView) (meterOut, error) {
+	settings, err := o.e.Settings(ctx)
 	if err != nil {
 		return meterOut{}, err
 	}
-	return meterOut{Context: t.contextOf(settings), Meter: meterOf(view, i18n.Of(t.lang), t.e.Now())}, nil
+	return meterOut{Context: o.contextOf(c, settings), Meter: meterOf(view, i18n.Of(c.Lang), o.e.Now())}, nil
 }
 
 // ---------- admin ----------
@@ -253,8 +257,8 @@ type updateMeterIn struct {
 	Rules  *rulesIn `json:"rules,omitempty" jsonschema:"the meter's rules as a whole: a rule left out goes back to the default, and 0 turns one off"`
 }
 
-func (t *tools) updateMeter(ctx context.Context, in updateMeterIn) (getMeterOut, error) {
-	view, err := t.findMeter(ctx, in.Meter)
+func (o *Ops) updateMeter(ctx context.Context, c *Call, in updateMeterIn) (getMeterOut, error) {
+	view, err := o.findMeter(ctx, c, in.Meter)
 	if err != nil {
 		return getMeterOut{}, err
 	}
@@ -266,20 +270,30 @@ func (t *tools) updateMeter(ctx context.Context, in updateMeterIn) (getMeterOut,
 		rules := in.Rules.rules()
 		input.Rules = &rules
 	}
-	updated, err := t.e.UpdateMeter(ctx, view.ID, input, t.lang)
+	updated, err := o.e.UpdateMeter(ctx, view.ID, input, c.Lang)
 	if err != nil {
 		return getMeterOut{}, err
 	}
-	return t.meterDetail(ctx, updated, getMeterIn{})
+	return o.meterDetail(ctx, c, updated, getMeterIn{})
 }
 
-func (t *tools) deleteMeter(ctx context.Context, in meterRefIn) (deletedOut, error) {
-	view, err := t.findMeter(ctx, in.Meter)
+func (o *Ops) deleteMeter(ctx context.Context, c *Call, in meterRefIn) (deletedOut, error) {
+	view, err := o.findMeter(ctx, c, in.Meter)
 	if err != nil {
 		return deletedOut{}, err
 	}
-	if err := t.e.DeleteMeter(ctx, view.ID); err != nil {
+	if err := o.e.DeleteMeter(ctx, view.ID); err != nil {
 		return deletedOut{}, err
 	}
 	return deletedOut{Deleted: true}, nil
+}
+
+// findMeter resolves an id, or a name that matches exactly one meter, and makes it
+// what the call is about.
+func (o *Ops) findMeter(ctx context.Context, c *Call, ref string) (engine.MeterView, error) {
+	v, err := o.lookupMeter(ctx, c, ref)
+	if err == nil {
+		c.About(core.SubjectMeter, v.ID, v.Display)
+	}
+	return v, err
 }

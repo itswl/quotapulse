@@ -12,23 +12,19 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/itswl/quotapulse/internal/core"
-	"github.com/itswl/quotapulse/internal/engine"
 )
 
 // connectSkillClient connects a client that, like the ones that load
 // skills, knows the Skills extension's methods.
 func (w *world) connectSkillClient(scopes ...string) *sdk.ClientSession {
 	w.t.Helper()
-	token, err := w.engine.CreateToken(ctx, engine.TokenInput{Name: "skill-agent", Scopes: scopes})
-	if err != nil {
-		w.t.Fatal(err)
-	}
+	token := w.key("skill-agent", scopes, nil)
 	client := sdk.NewClient(&sdk.Implementation{Name: "skill-agent", Version: "1"}, nil)
 	if err := skills.AddMethods(client); err != nil {
 		w.t.Fatal(err)
 	}
 	session, err := client.Connect(ctx, &sdk.StreamableClientTransport{
-		Endpoint: w.url, HTTPClient: &http.Client{Transport: bearer{token.Secret}}, DisableStandaloneSSE: true, MaxRetries: -1,
+		Endpoint: w.url, HTTPClient: &http.Client{Transport: bearer{token}}, DisableStandaloneSSE: true, MaxRetries: -1,
 	}, nil)
 	if err != nil {
 		w.t.Fatal(err)

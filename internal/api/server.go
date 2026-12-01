@@ -24,6 +24,7 @@ import (
 
 	"github.com/itswl/quotapulse/internal/core"
 	"github.com/itswl/quotapulse/internal/engine"
+	"github.com/itswl/quotapulse/internal/ops"
 	"github.com/itswl/quotapulse/internal/runtime"
 	"github.com/itswl/quotapulse/internal/secret"
 	"github.com/itswl/quotapulse/internal/store"
@@ -56,7 +57,10 @@ type Server struct {
 	Started time.Time
 	// Assets is the built dashboard; nil serves a note saying it is missing.
 	Assets fs.FS
-	// MCP handles /mcp once a token has been checked; nil leaves it off.
+	// Ops is the catalog every change goes through, and what /api/v1/ops
+	// serves.
+	Ops *ops.Ops
+	// MCP handles /mcp once a key has been checked; nil leaves it off.
 	MCP     http.Handler
 	Version string
 	// Demo marks an instance running on generated data.
@@ -72,33 +76,11 @@ type Server struct {
 	setupMu sync.Mutex
 }
 
-// principal is who a request acts as.
-type principal struct {
-	// Session is true for someone signed in with the password, who may do
-	// everything.
-	Session bool
-	Token   core.Token
-}
-
-func (p principal) allows(scope string) bool {
-	return p.Session || p.Token.Allows(scope)
-}
-
-// Name identifies the caller in logs.
-func (p principal) Name() string {
-	if p.Session {
-		return "session"
-	}
-	return "token:" + p.Token.Name
-}
-
-type principalKey struct{}
-
-// PrincipalScopes returns the scopes a request was authorized with; the MCP
-// handler uses it to decide which tools to offer.
-func PrincipalScopes(ctx context.Context) (name string, allows func(scope string) bool) {
-	p, _ := ctx.Value(principalKey{}).(principal)
-	return p.Name(), p.allows
+// principal is who a request acts as: the person, signed in, or an agent,
+// by its key.
+func principalOf(r *http.Request) ops.Principal {
+	p, _ := ops.PrincipalOf(r.Context())
+	return p
 }
 
 // Handler builds the routes.
@@ -173,6 +155,15 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/push", admin(s.handlePushKey))
 	mux.Handle("POST /api/v1/push/subscriptions", admin(s.handlePushSubscribe))
 
+	// The operations: the one interface, for agents and scripts. What may
+	// be called is decided per operation, from the caller's grants.
+	anyone := s.authed()
+	mux.Handle("GET /api/v1/ops", anyone(s.handleCatalog))
+	mux.Handle("GET /api/v1/ops/{name}", anyone(s.handleOperation))
+	mux.Handle("POST /api/v1/ops/{name}", anyone(s.handleCall))
+
+	// 1.x API tokens are agents now; these keep scripts that managed them
+	// working.
 	mux.Handle("GET /api/v1/tokens", admin(s.handleTokens))
 	mux.Handle("POST /api/v1/tokens", admin(s.handleCreateToken))
 	mux.Handle("DELETE /api/v1/tokens/{id}", admin(s.handleDeleteToken))
@@ -252,13 +243,19 @@ func noteCaller(r *http.Request, name string) {
 	}
 }
 
-// scoped wraps a handler so that it runs only for a caller with the scope.
+// scoped wraps a handler so that it runs only for a caller who holds the
+// scope directly.
 func (s *Server) scoped(scope string) func(http.HandlerFunc) http.Handler {
 	return func(next http.HandlerFunc) http.Handler {
 		return s.authenticated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			p, _ := r.Context().Value(principalKey{}).(principal)
-			if !p.allows(scope) {
-				fail(w, http.StatusForbidden, "forbidden", "this token does not have the "+scope+" scope")
+			p := principalOf(r)
+			if !p.Allows(scope) {
+				hint := ""
+				if p.Agent != nil && p.Agent.MayPropose(scope) {
+					hint = "you may only propose changes under it: call the operation through MCP or POST /api/v1/ops/{name}, and the person decides"
+				}
+				failError(w, &ops.Error{Code: ops.CodeForbidden, Status: http.StatusForbidden, Scope: scope,
+					Message: p.Actor.Name + " does not have the " + scope + " scope", Hint: hint})
 				return
 			}
 			next(w, r)
@@ -266,19 +263,25 @@ func (s *Server) scoped(scope string) func(http.HandlerFunc) http.Handler {
 	}
 }
 
+// authed wraps a handler so that it runs for anyone signed in or holding a
+// key; what they may do is decided further in.
+func (s *Server) authed() func(http.HandlerFunc) http.Handler {
+	return func(next http.HandlerFunc) http.Handler { return s.authenticated(next, false) }
+}
+
 // authenticated resolves who is calling: a signed-in browser or a token.
 // tokenOnly refuses a session, for endpoints meant for machines.
 func (s *Server) authenticated(next http.Handler, tokenOnly bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if bearer := bearerToken(r); bearer != "" {
-			token, ok := s.Engine.Authenticate(r.Context(), bearer)
+			agent, ok := s.Engine.Authenticate(r.Context(), bearer)
 			if !ok {
-				fail(w, http.StatusUnauthorized, "unauthorized", "the token is not valid, or has expired")
+				fail(w, http.StatusUnauthorized, "unauthorized", "the key is not valid, has expired, or its agent is switched off")
 				return
 			}
-			p := principal{Token: token}
-			noteCaller(r, p.Name())
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+			p := ops.AgentPrincipal(agent, core.ViaAPI)
+			noteCaller(r, "agent:"+agent.Name)
+			next.ServeHTTP(w, r.WithContext(ops.WithPrincipal(r.Context(), p)))
 			return
 		}
 		if tokenOnly {
@@ -314,7 +317,7 @@ func (s *Server) authenticated(next http.Handler, tokenOnly bool) http.Handler {
 			s.setSession(w, r, verifier)
 		}
 		noteCaller(r, "session")
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Session: true})))
+		next.ServeHTTP(w, r.WithContext(ops.WithPrincipal(r.Context(), ops.Person(core.ViaDashboard))))
 	})
 }
 
@@ -599,9 +602,24 @@ func fail(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 
+// failError writes an operation's refusal, hint and candidates included.
+func failError(w http.ResponseWriter, e *ops.Error) {
+	status := e.Status
+	if status == 0 {
+		status = http.StatusBadRequest
+	}
+	writeJSON(w, status, map[string]any{"error": e})
+}
+
 // failWith maps an engine error onto a status.
 func (s *Server) failWith(w http.ResponseWriter, r *http.Request, err error) {
+	var refused *ops.Error
 	switch {
+	case errors.As(err, &refused):
+		if refused.Status >= 500 {
+			s.log().Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		}
+		failError(w, refused)
 	case engine.IsInvalid(err):
 		fail(w, http.StatusBadRequest, "invalid", err.Error())
 	case errors.Is(err, store.ErrNotFound):

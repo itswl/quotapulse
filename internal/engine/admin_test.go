@@ -396,36 +396,89 @@ func TestChannelEditing(t *testing.T) {
 	w.must(w.e.DeleteChannel(ctx, view.ID))
 }
 
-func TestTokens(t *testing.T) {
+func TestAgents(t *testing.T) {
 	w := newWorld(t)
-	bad := []TokenInput{
-		{}, {Name: "x"}, {Name: "x", Scopes: []string{"root"}},
-		{Name: "x", Scopes: []string{core.ScopeRead}, ExpiresAt: ptr(w.now.Add(-time.Hour))},
+	name := func(n string) *string { return &n }
+	scopes := func(s ...string) *[]string { return &s }
+	bad := []AgentInput{
+		{}, {Name: name("x")}, {Name: name("x"), Scopes: scopes("root")},
+		{Name: name("x"), Scopes: scopes(core.ScopeRead), ExpiresAt: ptr(w.now.Add(-time.Hour))},
+		{Name: name("x"), Kind: name("robot"), Scopes: scopes(core.ScopeRead)},
+		// A script does not ask for anything.
+		{Name: name("x"), Kind: name(core.AgentKindIntegration), Propose: scopes(core.ScopeAdmin)},
 	}
 	for i, in := range bad {
-		if _, err := w.e.CreateToken(ctx, in); !IsInvalid(err) {
+		if _, err := w.e.CreateAgent(ctx, in); !IsInvalid(err) {
 			t.Errorf("input %d: err = %v", i, err)
 		}
 	}
-	token, err := w.e.CreateToken(ctx, TokenInput{Name: "hermes", Scopes: []string{core.ScopeAct, core.ScopeRead, core.ScopeRead}})
+	agent, err := w.e.CreateAgent(ctx, AgentInput{
+		Name: name("hermes"), Scopes: scopes(core.ScopeAct, core.ScopeRead, core.ScopeRead),
+		// act is held directly, so only admin is left to propose.
+		Propose: scopes(core.ScopeAct, core.ScopeAdmin),
+	})
 	w.must(err)
-	if !strings.HasPrefix(token.Secret, "qp_") || len(token.Scopes) != 2 || token.Scopes[0] != core.ScopeRead {
-		t.Fatalf("token = %+v", token)
+	if !strings.HasPrefix(agent.Key, "qp_") || len(agent.Scopes) != 2 || agent.Scopes[0] != core.ScopeRead ||
+		len(agent.Propose) != 1 || agent.Propose[0] != core.ScopeAdmin || !agent.Enabled || agent.Kind != core.AgentKindAgent {
+		t.Fatalf("agent = %+v", agent)
 	}
-	got, ok := w.e.Authenticate(ctx, token.Secret)
-	if !ok || got.Name != "hermes" {
+	got, ok := w.e.Authenticate(ctx, agent.Key)
+	if !ok || got.Name != "hermes" || !got.MayPropose(core.ScopeIngest) {
 		t.Fatalf("authenticate = %+v, %v", got, ok)
 	}
-	if _, err := w.e.CreateToken(ctx, TokenInput{Name: "Hermes", Scopes: []string{core.ScopeRead}}); !IsInvalid(err) {
+	if _, err := w.e.CreateAgent(ctx, AgentInput{Name: name("Hermes"), Scopes: scopes(core.ScopeRead)}); !IsInvalid(err) {
 		t.Errorf("duplicate name: %v", err)
 	}
-	list, _ := w.e.Tokens(ctx)
-	if len(list) != 1 || strings.Contains(list[0].Prefix, token.Secret[10:]) {
+	list, _ := w.e.Agents(ctx)
+	if len(list) != 1 || strings.Contains(list[0].Prefix, agent.Key[10:]) {
 		t.Fatalf("list = %+v", list)
 	}
-	w.must(w.e.DeleteToken(ctx, token.ID))
-	if _, ok := w.e.Authenticate(ctx, token.Secret); ok {
-		t.Fatal("a revoked token still works")
+
+	// Switched off, its key is refused; it is no longer the responder.
+	s, _ := w.e.Settings(ctx)
+	s.Responder.Agent = agent.ID
+	_, err = w.e.UpdateSettings(ctx, s)
+	w.must(err)
+	off := false
+	_, err = w.e.UpdateAgent(ctx, agent.ID, AgentInput{Enabled: &off})
+	w.must(err)
+	if _, ok := w.e.Authenticate(ctx, agent.Key); ok {
+		t.Fatal("a switched-off agent still works")
+	}
+	if s, _ := w.e.Settings(ctx); s.Responder.Agent != "" {
+		t.Fatal("a switched-off agent still answers first")
+	}
+	on := true
+	_, err = w.e.UpdateAgent(ctx, agent.ID, AgentInput{Enabled: &on})
+	w.must(err)
+
+	rotated, err := w.e.RotateKey(ctx, agent.ID)
+	w.must(err)
+	if _, ok := w.e.Authenticate(ctx, agent.Key); ok {
+		t.Fatal("the old key still works")
+	}
+	if _, ok := w.e.Authenticate(ctx, rotated.Key); !ok || rotated.Prefix == agent.Prefix {
+		t.Fatal("the new key does not work")
+	}
+	w.must(w.e.DeleteAgent(ctx, agent.ID))
+	if _, ok := w.e.Authenticate(ctx, rotated.Key); ok {
+		t.Fatal("a removed agent still works")
+	}
+}
+
+func TestOnlyAnAgentThatCanActAnswersFirst(t *testing.T) {
+	w := newWorld(t)
+	name := func(n string) *string { return &n }
+	reader, err := w.e.CreateAgent(ctx, AgentInput{Name: name("reader"), Scopes: &[]string{core.ScopeRead}})
+	w.must(err)
+	script, err := w.e.CreateAgent(ctx, AgentInput{Name: name("script"), Kind: name(core.AgentKindIntegration), Scopes: &[]string{core.ScopeAct}})
+	w.must(err)
+	for _, id := range []string{reader.ID, script.ID, "agt_nobody"} {
+		s, _ := w.e.Settings(ctx)
+		s.Responder.Agent = id
+		if _, err := w.e.UpdateSettings(ctx, s); !IsInvalid(err) {
+			t.Errorf("responder %s: err = %v", id, err)
+		}
 	}
 }
 

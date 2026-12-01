@@ -1,4 +1,4 @@
-package mcp
+package ops
 
 import (
 	"context"
@@ -16,12 +16,12 @@ import (
 // tools that change something.
 
 // findDate resolves an id, or a title that matches exactly one date.
-func (t *tools) findDate(ctx context.Context, ref string) (engine.ReminderView, error) {
+func (o *Ops) lookupDate(ctx context.Context, c *Call, ref string) (engine.ReminderView, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return engine.ReminderView{}, &engine.InvalidError{Reason: "date is required: an id or a title from list_dates"}
 	}
-	all, err := t.e.Reminders(ctx, t.lang)
+	all, err := o.e.Reminders(ctx, c.Lang)
 	if err != nil {
 		return engine.ReminderView{}, err
 	}
@@ -38,9 +38,13 @@ func (t *tools) findDate(ctx context.Context, ref string) (engine.ReminderView, 
 	case 1:
 		return matches[0], nil
 	case 0:
-		return engine.ReminderView{}, &engine.InvalidError{Reason: fmt.Sprintf("no date is called %q; see list_dates", ref)}
+		return engine.ReminderView{}, notFound("date", ref, "see list_dates")
 	}
-	return engine.ReminderView{}, &engine.InvalidError{Reason: fmt.Sprintf("%d dates are called %q; use the id", len(matches), ref)}
+	err = &Error{Code: CodeAmbiguous, Status: 409, Message: fmt.Sprintf("%d dates match %q", len(matches), ref), Hint: "use the id"}
+	for _, r := range matches {
+		err.(*Error).Matches = append(err.(*Error).Matches, Match{ID: r.ID, Name: r.Title})
+	}
+	return engine.ReminderView{}, err
 }
 
 // ---------- preview ----------
@@ -59,7 +63,7 @@ type previewDateIn struct {
 	LeadDays []int  `json:"lead_days,omitempty" jsonschema:"the days before the date on which to remind; 0 is the day itself. Only decides whether the answer says soon"`
 }
 
-func (t *tools) previewDate(ctx context.Context, in previewDateIn) (dateOut, error) {
+func (o *Ops) previewDate(ctx context.Context, c *Call, in previewDateIn) (dateOut, error) {
 	rule, err := ruleOf(in.Freq, in.Calendar, in.Date, in.Weekday, in.Month, in.Day, in.Interval, in.Since)
 	if err != nil {
 		return dateOut{}, err
@@ -75,11 +79,11 @@ func (t *tools) previewDate(ctx context.Context, in previewDateIn) (dateOut, err
 	if err != nil {
 		return dateOut{}, err
 	}
-	view, err := t.e.PreviewRule(ctx, rule, t.lang)
+	view, err := o.e.PreviewRule(ctx, rule, c.Lang)
 	if err != nil {
 		return dateOut{}, err
 	}
-	out := t.dateOf(view)
+	out := o.dateOf(c, view)
 	out.Kind = kind
 	if title := strings.TrimSpace(in.Title); title != "" {
 		out.Title = title
@@ -99,7 +103,7 @@ func (t *tools) previewDate(ctx context.Context, in previewDateIn) (dateOut, err
 			}
 		}
 	}
-	return t.dated(ctx, out)
+	return o.dated(ctx, c, out)
 }
 
 // checkLeadDays tidies reminder days the way the engine stores them: most
@@ -143,8 +147,8 @@ type updateDateIn struct {
 	_        struct{}  `json:"-"`
 }
 
-func (t *tools) updateDate(ctx context.Context, in updateDateIn) (dateOut, error) {
-	view, err := t.findDate(ctx, in.Date)
+func (o *Ops) updateDate(ctx context.Context, c *Call, in updateDateIn) (dateOut, error) {
+	view, err := o.findDate(ctx, c, in.Date)
 	if err != nil {
 		return dateOut{}, err
 	}
@@ -162,11 +166,11 @@ func (t *tools) updateDate(ctx context.Context, in updateDateIn) (dateOut, error
 	if input == (engine.ReminderInput{}) {
 		return dateOut{}, &engine.InvalidError{Reason: "nothing to change: give at least one field besides date"}
 	}
-	updated, err := t.e.UpdateReminder(ctx, view.ID, input, t.lang)
+	updated, err := o.e.UpdateReminder(ctx, view.ID, input, c.Lang)
 	if err != nil {
 		return dateOut{}, err
 	}
-	return t.dateResult(ctx, updated)
+	return o.dateResult(ctx, c, updated)
 }
 
 type dateRefIn struct {
@@ -178,27 +182,27 @@ type deletedOut struct {
 	Deleted bool `json:"deleted"`
 }
 
-func (t *tools) deleteDate(ctx context.Context, in dateRefIn) (deletedOut, error) {
-	view, err := t.findDate(ctx, in.Date)
+func (o *Ops) deleteDate(ctx context.Context, c *Call, in dateRefIn) (deletedOut, error) {
+	view, err := o.findDate(ctx, c, in.Date)
 	if err != nil {
 		return deletedOut{}, err
 	}
-	if err := t.e.DeleteReminder(ctx, view.ID); err != nil {
+	if err := o.e.DeleteReminder(ctx, view.ID); err != nil {
 		return deletedOut{}, err
 	}
 	return deletedOut{Deleted: true}, nil
 }
 
-func (t *tools) reopenDate(ctx context.Context, in dateRefIn) (dateOut, error) {
-	view, err := t.findDate(ctx, in.Date)
+func (o *Ops) reopenDate(ctx context.Context, c *Call, in dateRefIn) (dateOut, error) {
+	view, err := o.findDate(ctx, c, in.Date)
 	if err != nil {
 		return dateOut{}, err
 	}
-	reopened, err := t.e.ReopenReminder(ctx, view.ID, t.lang)
+	reopened, err := o.e.ReopenReminder(ctx, view.ID, c.Lang)
 	if err != nil {
 		return dateOut{}, err
 	}
-	return t.dateResult(ctx, reopened)
+	return o.dateResult(ctx, c, reopened)
 }
 
 type snoozeDateIn struct {
@@ -206,8 +210,8 @@ type snoozeDateIn struct {
 	Until string `json:"until" jsonschema:"no reminders until after this day, YYYY-MM-DD; today or later"`
 }
 
-func (t *tools) snoozeDate(ctx context.Context, in snoozeDateIn) (dateOut, error) {
-	view, err := t.findDate(ctx, in.Date)
+func (o *Ops) snoozeDate(ctx context.Context, c *Call, in snoozeDateIn) (dateOut, error) {
+	view, err := o.findDate(ctx, c, in.Date)
 	if err != nil {
 		return dateOut{}, err
 	}
@@ -215,21 +219,31 @@ func (t *tools) snoozeDate(ctx context.Context, in snoozeDateIn) (dateOut, error
 	if err != nil {
 		return dateOut{}, &engine.InvalidError{Reason: err.Error()}
 	}
-	snoozed, err := t.e.SnoozeReminder(ctx, view.ID, &until, t.lang)
+	snoozed, err := o.e.SnoozeReminder(ctx, view.ID, &until, c.Lang)
 	if err != nil {
 		return dateOut{}, err
 	}
-	return t.dateResult(ctx, snoozed)
+	return o.dateResult(ctx, c, snoozed)
 }
 
-func (t *tools) unsnoozeDate(ctx context.Context, in dateRefIn) (dateOut, error) {
-	view, err := t.findDate(ctx, in.Date)
+func (o *Ops) unsnoozeDate(ctx context.Context, c *Call, in dateRefIn) (dateOut, error) {
+	view, err := o.findDate(ctx, c, in.Date)
 	if err != nil {
 		return dateOut{}, err
 	}
-	woken, err := t.e.SnoozeReminder(ctx, view.ID, nil, t.lang)
+	woken, err := o.e.SnoozeReminder(ctx, view.ID, nil, c.Lang)
 	if err != nil {
 		return dateOut{}, err
 	}
-	return t.dateResult(ctx, woken)
+	return o.dateResult(ctx, c, woken)
+}
+
+// findDate resolves an id, or a name that matches exactly one date, and makes it
+// what the call is about.
+func (o *Ops) findDate(ctx context.Context, c *Call, ref string) (engine.ReminderView, error) {
+	v, err := o.lookupDate(ctx, c, ref)
+	if err == nil {
+		c.About(core.SubjectReminder, v.ID, v.Title)
+	}
+	return v, err
 }

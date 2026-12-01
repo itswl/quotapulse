@@ -56,9 +56,26 @@ func (e *Engine) reconcile(ctx context.Context, sub subject, kinds []string, con
 				Severity: c.Severity, State: core.StateOpen, Reason: c.Reason, Title: sub.Title, Data: c.Data,
 				OpenedAt: now, UpdatedAt: now,
 			}
+			// The first responder owns what it answers first for, from the
+			// start: the person's channels then hold back for it.
+			responder, answers := core.Agent{}, false
+			if core.RespondsTo(inc.Kind) {
+				responder, answers = e.responder(ctx, s)
+			}
+			if answers {
+				owner := responder.Actor("").Ref()
+				inc.Assignee, inc.AssignedAt = &owner, &now
+			}
 			e.announce(ctx, &inc, core.EventOpened, sub, s)
 			if err := e.store.SaveIncident(ctx, inc); err != nil {
 				return changed, err
+			}
+			e.record(ctx, incidentEvent(core.EventIncidentOpened, core.System, inc))
+			if answers {
+				assigned := incidentEvent(core.EventIncidentAssigned, core.System, inc)
+				assigned.Data["to"] = inc.Assignee
+				assigned.Data["responder"] = true
+				e.record(ctx, assigned)
 			}
 			e.log.Info("incident opened", "id", inc.ID, "subject", sub.Title, "kind", c.Kind, "reason", c.Reason, "severity", c.Severity)
 			changed = true
@@ -66,6 +83,7 @@ func (e *Engine) reconcile(ctx context.Context, sub subject, kinds []string, con
 		}
 
 		matched[existing.ID] = true
+		previous := *existing
 		worse := c.Severity.Rank() > existing.Severity.Rank() ||
 			(c.Severity == existing.Severity && reasonRank(c.Reason) > reasonRank(existing.Reason))
 		moved := existing.Severity != c.Severity || existing.Reason != c.Reason ||
@@ -77,8 +95,12 @@ func (e *Engine) reconcile(ctx context.Context, sub subject, kinds []string, con
 		case worse:
 			// An acknowledgement covered the incident as it was. Now it is
 			// something worse, and that is news again.
-			existing.AckedAt = nil
+			from := map[string]any{"severity": string(previous.Severity), "reason": previous.Reason}
+			existing.AckedAt, existing.AckedBy = nil, nil
 			announced = e.announce(ctx, existing, core.EventEscalated, sub, s)
+			escalated := incidentEvent(core.EventIncidentEscalated, core.System, *existing)
+			escalated.Data["from"] = from
+			e.record(ctx, escalated)
 			e.log.Info("incident escalated", "id", existing.ID, "subject", sub.Title, "reason", c.Reason, "severity", c.Severity)
 		case existing.NotifiedAt == nil:
 			// Nobody has heard about it yet — it opened while muted, or
@@ -146,7 +168,9 @@ func (e *Engine) resolve(ctx context.Context, inc *core.Incident, sub subject, s
 	if _, err := e.store.DropPendingFor(ctx, inc.ID, "resolved before it was sent"); err != nil {
 		return err
 	}
-	if s.NotifyResolved && inc.Kind != core.IncidentDue {
+	// A date that passed and an approval that was decided are over, not
+	// recovered: there is no good news to tell.
+	if s.NotifyResolved && inc.Kind != core.IncidentDue && inc.Kind != core.IncidentApproval {
 		told, err := e.toldChannels(ctx, inc.ID)
 		if err != nil {
 			return err
@@ -156,7 +180,11 @@ func (e *Engine) resolve(ctx context.Context, inc *core.Incident, sub subject, s
 		}
 	}
 	e.log.Info("incident resolved", "id", inc.ID, "subject", inc.Title, "kind", inc.Kind)
-	return e.store.SaveIncident(ctx, *inc)
+	if err := e.store.SaveIncident(ctx, *inc); err != nil {
+		return err
+	}
+	e.record(ctx, incidentEvent(core.EventIncidentResolved, core.System, *inc))
+	return nil
 }
 
 // toldChannels lists the channels that actually received a message about an
@@ -185,6 +213,19 @@ func (e *Engine) announce(ctx context.Context, inc *core.Incident, event string,
 // announceTo is announce restricted to a set of channels; nil means every
 // channel that wants the incident's topic and severity.
 func (e *Engine) announceTo(ctx context.Context, inc *core.Incident, event string, sub subject, s core.Settings, only map[string]bool) int {
+	return e.announceAs(ctx, inc, event, sub, s, only, core.Actor{}, "")
+}
+
+// announceAs queues a message about an incident, said by someone — the
+// agent handing it over — with what they noted.
+//
+// When a message goes out depends on who reads the channel. An agent's
+// channel hears at once: an agent does not sleep. A channel people read
+// waits out quiet hours unless the news is critical, and — while the first
+// responder owns the incident — waits for the responder too, so that what
+// it deals with wakes nobody.
+func (e *Engine) announceAs(ctx context.Context, inc *core.Incident, event string, sub subject, s core.Settings,
+	only map[string]bool, by core.Actor, note string) int {
 	if sub.Muted {
 		return 0
 	}
@@ -193,21 +234,27 @@ func (e *Engine) announceTo(ctx context.Context, inc *core.Incident, event strin
 		e.log.Error("could not load channels", "error", err)
 		return 0
 	}
-	now := e.now().UTC().Truncate(time.Second)
-	raw, err := json.Marshal(e.compose(*inc, event, s))
+	now := e.stamp()
+	raw, err := json.Marshal(e.composeAs(*inc, event, s, by, note))
 	if err != nil {
 		e.log.Error("could not encode a message", "error", err)
 		return 0
 	}
 
-	// Quiet hours hold everything back except what cannot wait: a critical
+	// Quiet hours hold back everything except what cannot wait: a critical
 	// problem, and a date reminder — whose hour the user picked themselves.
-	notBefore := now
+	var quietUntil time.Time
 	urgent := inc.Severity == core.Critical && event != core.EventResolved
 	if !urgent && inc.Kind != core.IncidentDue {
-		if until := s.Quiet.QuietUntil(e.now().In(s.Location())); !until.IsZero() {
-			notBefore = until.UTC()
-		}
+		quietUntil = s.Quiet.QuietUntil(e.now().In(s.Location())).UTC()
+	}
+	// The responder's hold: news of an operational incident it owns waits
+	// for it. Critical news never waits for anyone.
+	var heldFor string
+	var holdUntil time.Time
+	if !urgent && (event == core.EventOpened || event == core.EventEscalated) && core.RespondsTo(inc.Kind) &&
+		inc.Assignee != nil && inc.Assignee.IsAgent() && inc.Assignee.ID == s.Responder.Agent {
+		heldFor, holdUntil = inc.Assignee.ID, now.Add(s.Responder.Hold())
 	}
 
 	topic := core.TopicOf(inc.Kind)
@@ -223,9 +270,25 @@ func (e *Engine) announceTo(ctx context.Context, inc *core.Incident, event strin
 		} else if !ch.Wants(topic, inc.Severity) {
 			continue
 		}
+		// A hand-over is for the person; an agent told it is doing its own
+		// job has nothing to wake up for.
+		if event == core.EventHandoff && ch.ForAgent() {
+			continue
+		}
 		d := core.Delivery{
 			IncidentID: inc.ID, Event: event, ChannelID: ch.ID, Channel: ch.Name, Message: raw,
-			Status: core.DeliveryPending, NotBefore: notBefore, CreatedAt: now,
+			Status: core.DeliveryPending, NotBefore: now, CreatedAt: now,
+		}
+		if !ch.ForAgent() {
+			if !quietUntil.IsZero() {
+				d.NotBefore = quietUntil
+			}
+			if heldFor != "" {
+				d.HeldFor = heldFor
+				if holdUntil.After(d.NotBefore) {
+					d.NotBefore = holdUntil
+				}
+			}
 		}
 		if e.mute {
 			d.Status, d.LastError = core.DeliveryDropped, mutedReason
@@ -250,30 +313,6 @@ func sameData(a, b map[string]any) bool {
 	return reflect.DeepEqual(toMap(a), toMap(b))
 }
 
-// Ack marks an incident as seen: it stays open, but stops nudging.
-func (e *Engine) Ack(ctx context.Context, id string, acked bool) (core.Incident, error) {
-	defer e.lock(ctx)()
-	inc, err := e.store.Incident(ctx, id)
-	if err != nil {
-		return inc, err
-	}
-	if inc.State != core.StateOpen {
-		return inc, invalid("this incident is already resolved")
-	}
-	now := e.now().UTC().Truncate(time.Second)
-	if acked {
-		inc.AckedAt = &now
-	} else {
-		inc.AckedAt = nil
-	}
-	inc.UpdatedAt = now
-	if err := e.store.SaveIncident(ctx, inc); err != nil {
-		return inc, err
-	}
-	e.changed(ctx, ChangedIncidents)
-	return inc, nil
-}
-
 // closeSubject resolves everything open on a subject that is going away,
 // without announcing it: deleting an account is not a recovery.
 func (e *Engine) closeSubject(ctx context.Context, subjectType, subjectID string) error {
@@ -290,6 +329,9 @@ func (e *Engine) closeSubject(ctx context.Context, subjectType, subjectID string
 		if err := e.store.SaveIncident(ctx, inc); err != nil {
 			return err
 		}
+		resolved := incidentEvent(core.EventIncidentResolved, core.System, inc)
+		resolved.Data["removed"] = true
+		e.record(ctx, resolved)
 	}
 	return nil
 }

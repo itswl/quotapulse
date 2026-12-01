@@ -27,13 +27,13 @@ type settingsEnvelope struct {
 	Settings settingsView `json:"settings"`
 }
 
-type tokenView struct {
-	ID, Name, Token string
-	Scopes          []string
-	ExpiresAt       *time.Time `json:"expires_at"`
+type agentView struct {
+	ID, Name, Kind, Key string
+	Scopes, Propose     []string
+	ExpiresAt           *time.Time `json:"expires_at"`
 }
 
-func TestAnAdminManagesSettingsTokensAndProviders(t *testing.T) {
+func TestAnAdminManagesSettingsAgentsAndProviders(t *testing.T) {
 	w := newWorld(t)
 	admin, acting := w.connect(core.ScopeAdmin), w.connect(core.ScopeRead, core.ScopeAct)
 
@@ -69,70 +69,75 @@ func TestAnAdminManagesSettingsTokensAndProviders(t *testing.T) {
 		t.Error("an act token changed the settings")
 	}
 
-	// Tokens: list, mint, revoke. The secret is in the answer once.
-	tokens, result := call[struct{ Tokens []tokenView }](t, admin, "list_tokens", nil)
-	if result.IsError || len(tokens.Tokens) == 0 {
-		t.Fatalf("list_tokens: %+v %s", tokens, errorText(result))
+	// Agents: list, add, remove. The key is in the answer once.
+	agents, result := call[struct{ Agents []agentView }](t, admin, "list_agents", nil)
+	if result.IsError || len(agents.Agents) == 0 {
+		t.Fatalf("list_agents: %+v %s", agents, errorText(result))
 	}
-	for _, tk := range tokens.Tokens {
-		if tk.Token != "" {
-			t.Errorf("list_tokens hands out the token %q", tk.Token)
+	for _, a := range agents.Agents {
+		if a.Key != "" {
+			t.Errorf("list_agents hands out the key %q", a.Key)
 		}
 	}
 	created, result := call[struct {
-		tokenView
-		Timezone string
-	}](t, admin, "create_token", map[string]any{"name": "script", "scopes": []string{"ingest", "read"}})
+		Agent   agentView
+		Key     string
+		Connect struct{ URL string }
+	}](t, admin, "add_agent", map[string]any{"name": "script", "kind": "integration", "scopes": []string{"ingest", "read"}})
 	if result.IsError {
-		t.Fatalf("create_token: %s", errorText(result))
+		t.Fatalf("add_agent: %s", errorText(result))
 	}
-	if !strings.HasPrefix(created.Token, "qp_") || len(created.Token) < 10 || created.ID == "" || created.Name != "script" {
-		t.Errorf("created = %+v", created.tokenView)
+	if !strings.HasPrefix(created.Key, "qp_") || len(created.Key) < 10 || created.Agent.ID == "" || created.Agent.Name != "script" ||
+		created.Agent.Kind != "integration" || !strings.HasSuffix(created.Connect.URL, "/api/v1/ops") {
+		t.Errorf("created = %+v", created)
 	}
-	if scopes := created.Scopes; len(scopes) != 2 || scopes[0] != "read" || scopes[1] != "ingest" {
+	if scopes := created.Agent.Scopes; len(scopes) != 2 || scopes[0] != "read" || scopes[1] != "ingest" {
 		t.Errorf("scopes are not in the canonical order: %v", scopes)
 	}
-	temporary, result := call[tokenView](t, admin, "create_token", map[string]any{"name": "temp", "scopes": []string{"read"}, "expires_at": "2027-01-01T00:00:00Z"})
-	if result.IsError || temporary.ExpiresAt == nil || !temporary.ExpiresAt.Equal(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("an expiring token: %+v %s", temporary, errorText(result))
+	temporary, result := call[struct{ Agent agentView }](t, admin, "add_agent", map[string]any{"name": "temp", "scopes": []string{"read"}, "propose": []string{"admin"}, "expires_at": "2027-01-01T00:00:00Z"})
+	if result.IsError || temporary.Agent.ExpiresAt == nil || !temporary.Agent.ExpiresAt.Equal(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)) ||
+		len(temporary.Agent.Propose) != 1 {
+		t.Fatalf("an expiring agent: %+v %s", temporary, errorText(result))
 	}
 	for name, args := range map[string]map[string]any{
-		"no scope":                  {"name": "x", "scopes": []string{}},
-		"an unknown scope":          {"name": "x", "scopes": []string{"root"}},
-		"expiry in the past":        {"name": "x", "scopes": []string{"read"}, "expires_at": "2020-01-01T00:00:00Z"},
-		"expiry that is not a time": {"name": "x", "scopes": []string{"read"}, "expires_at": "soon"},
+		"no scope":                     {"name": "x", "scopes": []string{}},
+		"an unknown scope":             {"name": "x", "scopes": []string{"root"}},
+		"expiry in the past":           {"name": "x", "scopes": []string{"read"}, "expires_at": "2020-01-01T00:00:00Z"},
+		"expiry that is not a time":    {"name": "x", "scopes": []string{"read"}, "expires_at": "soon"},
+		"an integration that proposes": {"name": "x", "kind": "integration", "scopes": []string{"read"}, "propose": []string{"admin"}},
 	} {
-		if _, result := call[tokenView](t, admin, "create_token", args); !result.IsError {
-			t.Errorf("create_token with %s succeeded", name)
+		if _, result := call[struct{}](t, admin, "add_agent", args); !result.IsError {
+			t.Errorf("add_agent with %s succeeded", name)
 		}
 	}
-	if listed, _ := call[struct{ Tokens []tokenView }](t, admin, "list_tokens", nil); len(listed.Tokens) != len(tokens.Tokens)+2 {
-		t.Errorf("tokens after = %+v", listed.Tokens)
+	if listed, _ := call[struct{ Agents []agentView }](t, admin, "list_agents", nil); len(listed.Agents) != len(agents.Agents)+2 {
+		t.Errorf("agents after = %+v", listed.Agents)
 	}
-	if revoked, result := call[struct{ Revoked bool }](t, admin, "revoke_token", map[string]any{"token": "Script"}); result.IsError || !revoked.Revoked {
-		t.Fatalf("revoke_token: %+v %s", revoked, errorText(result))
+	if removed, result := call[struct{ Removed bool }](t, admin, "remove_agent", map[string]any{"agent": "Script"}); result.IsError || !removed.Removed {
+		t.Fatalf("remove_agent: %+v %s", removed, errorText(result))
 	}
-	if listed, _ := call[struct{ Tokens []tokenView }](t, admin, "list_tokens", nil); len(listed.Tokens) != len(tokens.Tokens)+1 {
-		t.Errorf("tokens after revoking = %+v", listed.Tokens)
+	if listed, _ := call[struct{ Agents []agentView }](t, admin, "list_agents", nil); len(listed.Agents) != len(agents.Agents)+1 {
+		t.Errorf("agents after removing = %+v", listed.Agents)
 	}
-	if _, result := call[struct{ Revoked bool }](t, admin, "revoke_token", map[string]any{"token": "script"}); !result.IsError {
-		t.Error("revoked it twice")
+	if _, result := call[struct{}](t, admin, "remove_agent", map[string]any{"agent": "script"}); !result.IsError {
+		t.Error("removed it twice")
 	}
-	if !refused(t, acting, "revoke_token", map[string]any{"token": "temp"}) {
-		t.Error("an act token revoked a token")
+	if !refused(t, acting, "remove_agent", map[string]any{"agent": "temp"}) {
+		t.Error("an act agent removed an agent")
 	}
+	created.Key = strings.TrimSpace(created.Key)
 	// The revoked token no longer gets in.
 	req, _ := http.NewRequest("POST", w.url, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+created.Token)
+	req.Header.Set("Authorization", "Bearer "+created.Key)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("a revoked token is still accepted: status %d", resp.StatusCode)
+		t.Errorf("a removed agent is still accepted: status %d", resp.StatusCode)
 	}
 
 	// Provider definitions of the user's own.

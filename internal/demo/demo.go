@@ -336,11 +336,15 @@ func (w *World) Seed(ctx context.Context, e *engine.Engine) error {
 	}
 	e.Dispatch(ctx)
 
-	_, err = e.CreateToken(ctx, engine.TokenInput{Name: w.pick("coding-agent", "编程助手"), Scopes: []string{core.ScopeRead, core.ScopeAct}})
+	_, err = e.CreateAgent(ctx, engine.AgentInput{
+		Name: core.Ptr(w.pick("coding-agent", "编程助手")), Scopes: &[]string{core.ScopeRead, core.ScopeAct},
+	})
 	if err != nil {
 		return err
 	}
-	_, err = e.CreateToken(ctx, engine.TokenInput{Name: "claude-code-reporter", Scopes: []string{core.ScopeIngest}})
+	_, err = e.CreateAgent(ctx, engine.AgentInput{
+		Name: core.Ptr("claude-code-reporter"), Kind: core.Ptr(core.AgentKindIntegration), Scopes: &[]string{core.ScopeIngest},
+	})
 	return err
 }
 
