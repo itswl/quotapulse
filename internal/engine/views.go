@@ -87,6 +87,18 @@ type IncidentView struct {
 	Detail   string        `json:"detail"`
 	Facts    []notify.Fact `json:"facts"`
 	Path     string        `json:"path"`
+	// Word is the latest thing anyone said about it — an agent's note, why
+	// it acknowledged, its hand-over — on the overview, where the person
+	// should read it without opening anything.
+	Word *Word `json:"word,omitempty"`
+}
+
+// Word is something said about an incident, by whom and when.
+type Word struct {
+	By   core.Actor `json:"by"`
+	Type string     `json:"type"`
+	Note string     `json:"note"`
+	At   time.Time  `json:"at"`
 }
 
 // Reminder states for display.
@@ -256,7 +268,11 @@ func (e *Engine) Overview(ctx context.Context, lang ...string) (Overview, error)
 	})
 	out.Attention = make([]IncidentView, 0, len(open))
 	for _, inc := range open {
-		out.Attention = append(out.Attention, v.incident(inc))
+		view := v.incident(inc)
+		if view.Word, err = e.lastWord(ctx, inc.ID); err != nil {
+			return out, err
+		}
+		out.Attention = append(out.Attention, view)
 		switch {
 		case inc.Severity == core.Critical:
 			out.Status = statusCritical
@@ -295,6 +311,20 @@ func (e *Engine) Overview(ctx context.Context, lang ...string) (Overview, error)
 	}
 	out.Counts = Counts{Accounts: len(out.Accounts), Meters: len(out.Meters), Reminders: len(reminders), Channels: len(channels)}
 	return out, nil
+}
+
+// lastWord is the latest note a person or an agent left on an incident.
+func (e *Engine) lastWord(ctx context.Context, incidentID string) (*Word, error) {
+	events, err := e.store.Events(ctx, store.EventFilter{IncidentID: incidentID, Before: 1 << 62, Limit: 50})
+	if err != nil {
+		return nil, err
+	}
+	for _, ev := range events {
+		if ev.Note != "" && ev.Actor.Kind != core.ActorSystem {
+			return &Word{By: ev.Actor.Ref(), Type: ev.Type, Note: ev.Note, At: ev.At}, nil
+		}
+	}
+	return nil, nil
 }
 
 func first(values []string) string {

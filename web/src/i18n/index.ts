@@ -11,6 +11,7 @@
 import { effect, signal } from '@preact/signals';
 import { readStored, writeStored } from '../storage';
 import activity from './areas/activity';
+import agents from './areas/agents';
 import common from './areas/common';
 import dates from './areas/dates';
 import meters from './areas/meters';
@@ -20,7 +21,7 @@ import spend from './areas/spend';
 
 export type Lang = 'zh' | 'en';
 
-const areas = { common, overview, meters, dates, spend, activity, settings };
+const areas = { common, overview, meters, dates, spend, activity, settings, agents };
 
 type Areas = typeof areas;
 export type TKey = { [A in keyof Areas]: `${A & string}.${keyof Areas[A]['en'] & string}` }[keyof Areas];

@@ -17,7 +17,8 @@ import { checkSession } from '../../state/session';
 import { settings } from '../../state/settings';
 import { formatBytes } from './logic';
 import { Block, CheckBox, Fact, Facts } from './parts';
-import { channels, system, tokens } from './state';
+import { agents } from '../../state/agents';
+import { channels, system } from './state';
 
 const REFRESH_MS = 15_000;
 
@@ -267,7 +268,7 @@ function ExportBlock() {
 
 // ---------- import ----------
 
-const KINDS = ['providers', 'channels', 'accounts', 'meters', 'reminders', 'tokens', 'incidents'];
+const KINDS = ['providers', 'channels', 'accounts', 'meters', 'reminders', 'agents', 'incidents'];
 
 /** The kinds of thing a report counts, in a steady order, unknown ones last. */
 function counted(counts: Record<string, number>): [string, number][] {
@@ -302,7 +303,7 @@ function ImportBlock() {
       return;
     }
     // Anything may have been added: what is on screen elsewhere is stale.
-    for (const each of [system, channels, tokens, settings, providers]) void each.load();
+    for (const each of [system, channels, agents, settings, providers]) void each.load();
   });
 
   const pick = (chosen: File | null) => {

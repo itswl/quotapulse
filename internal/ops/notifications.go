@@ -107,7 +107,7 @@ type sendDigestOut struct {
 }
 
 func (o *Ops) sendDigest(ctx context.Context, c *Call, _ noIn) (sendDigestOut, error) {
-	c.About(core.SubjectSystem, "", "digest")
+	c.About(core.SubjectSystem, "", "")
 	if err := o.e.SendDigest(ctx); err != nil {
 		return sendDigestOut{}, err
 	}

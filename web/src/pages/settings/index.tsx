@@ -5,14 +5,15 @@
 //   /settings/channels      where notifications go
 //   /settings/providers     how platforms are read; the editor lives beneath it
 //   /settings/password      the password the dashboard is signed in with
-//   /settings/tokens        access for scripts and agents
+//   /settings/agents        who acts beside the person, and who answers first
+//                           (/settings/tokens, the 1.x address, lands here)
 //   /settings/preferences   the defaults
 //   /settings/system        about, backup, export, import
 //
 // `params.section` names the section and `params.rest` anything deeper.
 // Other pages link to /settings/channels, /settings/providers and
 // /settings/preferences.
-import { Bell, ChevronRight, Compass, History, KeyRound, LockKeyhole, LogOut, Plug, Server, SlidersHorizontal, type LucideIcon } from 'lucide-preact';
+import { Bell, Bot, ChevronRight, Compass, History, LockKeyhole, LogOut, Plug, Server, SlidersHorizontal, type LucideIcon } from 'lucide-preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { Button, cx, EmptyState, LinkButton, PageHeader } from '../../components';
 import { useTitle } from '../../hooks';
@@ -25,21 +26,23 @@ import { PasswordSection } from './password';
 import { PreferencesSection } from './preferences';
 import { ProvidersSection } from './providers';
 import { SystemSection } from './system';
-import { TokensSection } from './tokens';
+import { AgentsSection } from './agents';
 
-type SectionId = 'channels' | 'providers' | 'password' | 'tokens' | 'preferences' | 'system';
+type SectionId = 'channels' | 'providers' | 'password' | 'agents' | 'preferences' | 'system';
 
 const SECTIONS: readonly { id: SectionId; label: TKey }[] = [
   { id: 'channels', label: 'settings.nav.channels' },
   { id: 'providers', label: 'settings.nav.providers' },
   { id: 'password', label: 'settings.nav.password' },
-  { id: 'tokens', label: 'settings.nav.tokens' },
+  { id: 'agents', label: 'settings.nav.agents' },
   { id: 'preferences', label: 'settings.nav.preferences' },
   { id: 'system', label: 'settings.nav.system' },
 ];
 
 export default function SettingsPage({ params }: PageProps) {
-  const section = SECTIONS.find((each) => each.id === params.section);
+  // Tokens became agents; an old link still finds them.
+  const asked = params.section === 'tokens' ? 'agents' : params.section;
+  const section = SECTIONS.find((each) => each.id === asked);
   const title = t('common.nav.settings');
   useTitle(section ? `${t(section.label)} · ${title}` : title);
 
@@ -59,8 +62,8 @@ export default function SettingsPage({ params }: PageProps) {
         <ProvidersSection rest={params.rest ?? ''} />
       ) : section.id === 'password' ? (
         <PasswordSection />
-      ) : section.id === 'tokens' ? (
-        <TokensSection />
+      ) : section.id === 'agents' ? (
+        <AgentsSection />
       ) : section.id === 'preferences' ? (
         <PreferencesSection />
       ) : (
@@ -88,7 +91,7 @@ const HOME: { title: TKey; items: { href: string; label: TKey; hint: TKey; icon:
     title: 'settings.home.access',
     items: [
       { href: '/settings/password', label: 'settings.nav.password', hint: 'settings.home.password', icon: LockKeyhole },
-      { href: '/settings/tokens', label: 'settings.nav.tokens', hint: 'settings.home.tokens', icon: KeyRound },
+      { href: '/settings/agents', label: 'settings.nav.agents', hint: 'settings.home.agents', icon: Bot },
     ],
   },
   {

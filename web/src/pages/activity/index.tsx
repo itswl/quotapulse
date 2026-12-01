@@ -1,7 +1,9 @@
-// History: the record of what happened, and of what was said about it. Two
-// views, each with an address of its own:
+// History: the record of what happened, of who did what, and of what was
+// said about it. Three views, each with an address of its own:
 //
 //   /activity                  events, by day, newest first
+//   /activity/log              the log: who did what — the person, the
+//                              agents, QuotaPulse — and why
 //   /activity/notifications    the notification log (Settings links here)
 import { Compass } from 'lucide-preact';
 import { cx, EmptyState, LinkButton, PageHeader } from '../../components';
@@ -10,20 +12,23 @@ import { t } from '../../i18n';
 import { Link } from '../../router';
 import type { PageProps } from '../../routes';
 import { Incidents } from './incidents';
+import { Log } from './log';
 import { Notifications } from './notifications';
 
-type View = 'incidents' | 'notifications';
+type View = 'incidents' | 'log' | 'notifications';
 
-const VIEWS: { id: View; href: string; label: 'activity.tab.incidents' | 'activity.tab.notifications' }[] = [
+const VIEWS: { id: View; href: string; label: 'activity.tab.incidents' | 'agents.log.tab' | 'activity.tab.notifications' }[] = [
   { id: 'incidents', href: '/activity', label: 'activity.tab.incidents' },
+  { id: 'log', href: '/activity/log', label: 'agents.log.tab' },
   { id: 'notifications', href: '/activity/notifications', label: 'activity.tab.notifications' },
 ];
 
 export default function ActivityPage({ params }: PageProps) {
   const title = t('common.nav.history');
   const rest = params.rest ?? '';
-  const view: View | null = rest === '' ? 'incidents' : rest === 'notifications' ? 'notifications' : null;
-  useTitle(view === 'notifications' ? `${t('activity.tab.notifications')} · ${title}` : title);
+  const view: View | null = rest === '' ? 'incidents' : rest === 'notifications' ? 'notifications' : rest === 'log' ? 'log' : null;
+  const current = VIEWS.find((each) => each.id === view);
+  useTitle(current && view !== 'incidents' ? `${t(current.label)} · ${title}` : title);
 
   if (!view) {
     return (
@@ -45,7 +50,7 @@ export default function ActivityPage({ params }: PageProps) {
           </Link>
         ))}
       </nav>
-      <section aria-label={t(view === 'incidents' ? 'activity.tab.incidents' : 'activity.tab.notifications')}>{view === 'incidents' ? <Incidents /> : <Notifications />}</section>
+      <section aria-label={t(current?.label ?? 'activity.tab.incidents')}>{view === 'incidents' ? <Incidents /> : view === 'log' ? <Log /> : <Notifications />}</section>
     </>
   );
 }

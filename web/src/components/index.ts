@@ -1,5 +1,6 @@
 // The shared components. Import from here:
 //   import { Button, Card, Dialog, toast } from '../../components';
+export { ActorBadge, actorName } from './Actor';
 export { Amount } from './Amount';
 export { Banner } from './Banner';
 export { Button, IconButton, LinkButton } from './Button';

@@ -105,6 +105,9 @@ function incident(over: Partial<IncidentView> & { id: string; subject_id: string
     acked_at: null,
     notified_at: null,
     notify_count: 0,
+    assignee: null,
+    assigned_at: null,
+    acked_by: null,
     headline: over.id,
     detail: '',
     facts: [],
@@ -142,6 +145,22 @@ describe('the problems at the top', () => {
     assert.deepEqual(
       buildHorizon(data, NOW, ZONE).now.map((each) => each.id),
       ['crit', 'warn-old', 'warn-new', 'known'],
+    );
+  });
+
+  it('puts what an agent handed to the person before anything else, and leaves its asks to their own place', () => {
+    const agent = { kind: 'agent' as const, id: 'agt_ops', name: 'ops-agent' };
+    const data = overview({
+      attention: [
+        incident({ id: 'crit', subject_id: 'm1', severity: 'critical' }),
+        incident({ id: 'agent-has-it', subject_id: 'm2', assignee: agent }),
+        incident({ id: 'handed', subject_id: 'm3', assignee: { kind: 'person', id: 'owner', name: 'owner' } }),
+        incident({ id: 'ask', subject_id: 'prp_1', subject_type: 'proposal', kind: 'approval' }),
+      ],
+    });
+    assert.deepEqual(
+      buildHorizon(data, NOW, ZONE).now.map((each) => each.id),
+      ['handed', 'crit', 'agent-has-it'],
     );
   });
 

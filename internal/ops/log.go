@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/itswl/quotapulse/internal/core"
@@ -141,7 +142,7 @@ func (o *Ops) summarize(ctx context.Context, c *Call, ev core.Event, by string) 
 	case core.EventIncidentNoted:
 		return by + l.Pick(" noted on: ", " 留言：") + o.headlineOf(ctx, c, ev)
 	case core.EventProposalCreated:
-		return by + l.Pick(" asks to ", " 请求：") + proposalWhat(ev, l)
+		return by + l.Pick(" asks: ", " 请求：") + proposalWhat(ev, l)
 	case core.EventProposalApproved:
 		return by + l.Pick(" approved: ", " 批准了：") + proposalWhat(ev, l)
 	case core.EventProposalFailed:
@@ -226,7 +227,13 @@ func (o *Ops) subjectView(ctx context.Context, c *Call, ref subjectRef) (map[str
 		}
 		m := meterOf(v, c.l(), o.e.Now())
 		m.Summary = ""
-		view = m
+		// Its rules are what a change to a meter most often is; the
+		// agent's view of a meter leaves them to get_meter.
+		with := asMap(m)
+		if with != nil {
+			with["rules"] = asMap(v.Rules)
+		}
+		return with, with != nil
 	case core.SubjectReminder:
 		v, err := o.e.ReminderView(ctx, ref.ID, c.Lang)
 		if err != nil {
@@ -295,7 +302,12 @@ func (o *Ops) subjectView(ctx context.Context, c *Call, ref subjectRef) (map[str
 // timeline is an incident's story: the log entries about it, and what was
 // sent about it, in the order it happened.
 func (o *Ops) timeline(ctx context.Context, c *Call, inc core.Incident) ([]Entry, error) {
-	events, err := o.e.Events(ctx, store.EventFilter{IncidentID: inc.ID, Limit: 500})
+	filter := store.EventFilter{IncidentID: inc.ID, Limit: 500}
+	if inc.Kind == core.IncidentApproval {
+		// An approval's story is its proposal's: asked, decided.
+		filter = store.EventFilter{Forward: true, SubjectType: core.SubjectProposal, SubjectID: inc.SubjectID, Limit: 500}
+	}
+	events, err := o.e.Events(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +336,7 @@ func (o *Ops) timeline(ctx context.Context, c *Call, inc core.Incident) ([]Entry
 		case core.DeliveryFailed:
 			entry.Summary = l.Pick("Could not send to "+d.Channel+": ", "没能发到 "+d.Channel+"：") + d.LastError
 		case core.DeliveryDropped:
-			entry.Summary = l.Pick("Not sent to "+d.Channel+": ", "没有发到 "+d.Channel+"：") + d.LastError
+			entry.Summary = l.Pick("Not sent to "+d.Channel+": ", "没有发到 "+d.Channel+"：") + whyNotSent(d.LastError, l)
 		default:
 			entry.Summary = l.Pick("Waiting to go to "+d.Channel, "等待发往 "+d.Channel)
 			if d.HeldFor != "" {
@@ -358,4 +370,28 @@ func (o *Ops) incidentView(ctx context.Context, c *Call, id string) (engine.Inci
 	}
 	v, err := o.e.IncidentView(ctx, inc, c.Lang)
 	return v, inc, err
+}
+
+// whyNotSent says in the reader's language why a message did not go out,
+// for the reasons QuotaPulse gives itself; a platform's own words are kept.
+func whyNotSent(reason string, l i18n.Lang) string {
+	switch {
+	case reason == "muted: recorded, not sent":
+		return l.Pick("notifications were muted", "通知已静音")
+	case reason == "resolved before it was sent":
+		return l.Pick("it was over before the message left", "消息发出前问题已解决")
+	case reason == "the subject was removed":
+		return l.Pick("what it was about was deleted", "相关内容已删除")
+	case reason == "the channel was deleted", reason == "the channel is gone or disabled":
+		return l.Pick("the channel is gone or off", "渠道已删除或停用")
+	case reason == "handed over to the person":
+		return l.Pick("the agent handed it over; its note went instead", "智能体转交了它，改为发出附带留言的消息")
+	case strings.HasPrefix(reason, "handled by "):
+		name := strings.TrimPrefix(reason, "handled by ")
+		if i := strings.Index(name, ":"); i >= 0 {
+			name = name[:i]
+		}
+		return l.Pick(name+" dealt with it first", name+" 先处理掉了")
+	}
+	return reason
 }

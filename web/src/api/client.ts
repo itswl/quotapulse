@@ -109,3 +109,16 @@ function fallbackCode(status: number): string {
       return status >= 500 ? 'internal' : 'unknown';
   }
 }
+
+/** What an operation's call came to: done, rehearsed (dry_run), or proposed
+ *  — waiting for the person. */
+export type Outcome = 'done' | 'rehearsed' | 'proposed';
+
+/**
+ * Calls an operation by name — the same catalog agents call through MCP
+ * (POST /api/v1/ops/{name}). The dashboard uses it for what it shares with
+ * agents: the log, incidents' owners and timelines, proposals, agents.
+ */
+export async function op<T>(name: string, input: Record<string, unknown> = {}, options: RequestOptions = {}): Promise<T> {
+  return request<T>('POST', `/ops/${encodeURIComponent(name)}`, input, options);
+}

@@ -70,7 +70,11 @@ func (e *Engine) reconcile(ctx context.Context, sub subject, kinds []string, con
 			if err := e.store.SaveIncident(ctx, inc); err != nil {
 				return changed, err
 			}
-			e.record(ctx, incidentEvent(core.EventIncidentOpened, core.System, inc))
+			// An approval opening and closing is the proposal being made and
+			// decided, which the log already says.
+			if inc.Kind != core.IncidentApproval {
+				e.record(ctx, incidentEvent(core.EventIncidentOpened, core.System, inc))
+			}
 			if answers {
 				assigned := incidentEvent(core.EventIncidentAssigned, core.System, inc)
 				assigned.Data["to"] = inc.Assignee
@@ -183,7 +187,9 @@ func (e *Engine) resolve(ctx context.Context, inc *core.Incident, sub subject, s
 	if err := e.store.SaveIncident(ctx, *inc); err != nil {
 		return err
 	}
-	e.record(ctx, incidentEvent(core.EventIncidentResolved, core.System, *inc))
+	if inc.Kind != core.IncidentApproval {
+		e.record(ctx, incidentEvent(core.EventIncidentResolved, core.System, *inc))
+	}
 	return nil
 }
 

@@ -9,6 +9,7 @@ import { errorText } from '../../errors';
 import { formatAgo, formatDateTime } from '../../format';
 import { useAction } from '../../hooks';
 import { t } from '../../i18n';
+import { agentById, agents } from '../../state/agents';
 import { useResource } from '../../state/resource';
 import { ChannelDialog, severityLabel, TestResult, topicLabel, useChannelTest } from './channel-dialog';
 import { PushError, turnOffPush, turnOnPush, usePush, type PushState } from './push';
@@ -17,6 +18,7 @@ import { channels, channelTypes } from './state';
 export function ChannelsSection() {
   useResource(channels);
   useResource(channelTypes);
+  useResource(agents);
   const push = usePush();
   const [adding, setAdding] = useState(false);
 
@@ -245,6 +247,7 @@ function ChannelRow({ channel, mine, onGone }: { channel: ChannelView; mine: boo
         <p class="st-item__name">
           <span class="st-item__title">{channel.name}</span>
           {mine && <Chip tone="accent">{t('settings.channels.row.thisDevice')}</Chip>}
+          {channel.agent_id && <Chip tone="info">{t('settings.channels.row.wakes', { name: agentById(channel.agent_id)?.name ?? '…' })}</Chip>}
         </p>
         <p class="st-item__meta">
           <span>{channel.type_name}</span>
