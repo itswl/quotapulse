@@ -98,9 +98,10 @@ notification channel and a date. Everything is configured in the dashboard.
   `docker compose pull && docker compose up -d` brings the newest 2.x. To hold
   one release, put `QUOTAPULSE_VERSION=2.0.1` in a `.env` next to it. Coming
   from 1.x, read [docs/upgrading-to-2.md](docs/upgrading-to-2.md) first.
-- **The data directory** is `./data`. The container starts as root only to take
-  it over, then runs as whoever owns it — 65532, the image's own user, for a new
-  one. `QUOTAPULSE_USER=$(id -u):$(id -g)` in `.env` runs it as you instead.
+- **The data directory** is the `quotapulse-data` volume, `/data` in the container.
+  The container starts as root only to take it over, then runs as whoever owns
+  it — 65532, the image's own user, for a new one. `QUOTAPULSE_USER=$(id -u):$(id -g)`
+  in `.env` runs it as you instead.
 - **From source:**
   `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
   Without Docker: `npm --prefix web ci && npm --prefix web run build`, then
@@ -108,6 +109,18 @@ notification channel and a date. Everything is configured in the dashboard.
 - **Put TLS in front** before exposing it beyond the machine; any reverse proxy
   will do. The dashboard's live updates are a long-lived response, so do not
   buffer it.
+
+### Moving an existing install into the volume
+
+A compose file from before the switch kept its data in `./data`; the
+`quotapulse-data` volume then starts empty. Copy the directory in before the
+first start:
+
+```bash
+docker compose stop quotapulse && docker volume create quotapulse-data
+docker run --rm -v quotapulse-data:/data -v "$PWD/data:/src:ro" alpine \
+  sh -c 'cp -a /src/. /data/ && chown $(stat -c %u:%g /src) /data && chmod 700 /data'
+```
 
 ### Settings from the environment
 
@@ -117,7 +130,7 @@ database and are edited in the dashboard.
 | Variable | Default | |
 | --- | --- | --- |
 | `QUOTAPULSE_PASSWORD` | chosen in the dashboard | The password, set here instead; the dashboard then cannot change it |
-| `QUOTAPULSE_DATA` | `./data` (`/data` in the image) | The database, its daily backups, and the key file |
+| `QUOTAPULSE_DATA` | `./data` (`/data` in the image: the `quotapulse-data` volume) | The database, its daily backups, and the key file |
 | `QUOTAPULSE_LISTEN` | `:8080` | |
 | `QUOTAPULSE_SECRET` | a key file in the data directory | Encrypts stored credentials. Set once; never change it |
 | `QUOTAPULSE_BOOTSTRAP` | — | A [bundle](docs/bundle.md) to import into an empty database |
@@ -189,18 +202,28 @@ script stops running.
 
 ## Backups
 
-The database is backed up into `data/backups/` once a day; the last seven are
+The database is backed up into `/data/backups/` once a day; the last seven are
 kept. Those files hold no key on purpose — a stolen backup is useless on its
 own — so they restore the history, not the stored credentials, unless
-`data/secret.key` goes with them (or `QUOTAPULSE_SECRET` is set and kept
-safe). For a copy you can read, or to move to another machine:
+`secret.key` goes with them (or `QUOTAPULSE_SECRET` is set and kept safe). For
+a copy you can read, or to move to another machine:
 
 ```bash
 docker compose exec quotapulse /quotapulse export --secrets > backup.json
 ```
 
-Everything is in the data directory. Back it up as a whole — the key file with
-it, or the stored credentials cannot be read. Should the key file be lost
+Everything is in the `quotapulse-data` volume. Back it up as a whole — the key
+file with it, or the stored credentials cannot be read — and with the server
+stopped, so the copy is consistent:
+
+```bash
+docker compose stop quotapulse
+docker run --rm -v quotapulse-data:/data:ro -v "$PWD":/backup alpine \
+  tar czf /backup/quotapulse-data.tgz -C /data .
+docker compose start quotapulse
+```
+
+Should the key file be lost
 anyway, the server refuses to start rather than make a new one over stored
 credentials — nothing saved afterwards could be read with either key.
 `quotapulse export` still runs, with a key of its own that is written nowhere,

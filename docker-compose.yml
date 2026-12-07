@@ -11,8 +11,9 @@
 # a 3.0 that changes things you did not choose. To hold one release, set
 # QUOTAPULSE_VERSION in .env. Coming from 1.x: docs/upgrading-to-2.md.
 #
-# Everything QuotaPulse knows lives in ./data: the database, its daily
-# backups, and the key that encrypts stored credentials. Back that directory up.
+# Everything QuotaPulse knows lives in the quotapulse-data volume: the database,
+# its daily backups, and the key that encrypts stored credentials. Back that
+# volume up.
 #
 # To build from a checkout instead:
 #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
@@ -23,10 +24,9 @@ services:
     image: ${QUOTAPULSE_IMAGE:-ghcr.io/itswl/quotapulse:${QUOTAPULSE_VERSION:-2}}
     container_name: quotapulse
     restart: unless-stopped
-    # It starts as root only to take ./data over — Docker makes a missing
-    # directory as root — and then runs as whoever owns it: 65532, the
-    # image's own user, for a new one. QUOTAPULSE_USER, a "uid:gid" in .env,
-    # starts it as that user instead.
+    # It starts as root only to take the volume over, and then runs as whoever
+    # owns it: 65532, the image's own user, whom Docker gives a new volume to.
+    # QUOTAPULSE_USER, a "uid:gid" in .env, starts it as that user instead.
     user: "${QUOTAPULSE_USER:-0:0}"
     ports:
       # Put a TLS-terminating proxy in front before exposing this beyond the
@@ -34,7 +34,12 @@ services:
       # QUOTAPULSE_PORT=127.0.0.1:8080 in .env.
       - "${QUOTAPULSE_PORT:-8080}:8080"
     volumes:
-      - ./data:/data
+      - quotapulse-data:/data
     env_file:
       - path: .env
         required: false
+
+volumes:
+  quotapulse-data:
+    # Named outright, so it does not follow the directory compose runs from.
+    name: quotapulse-data

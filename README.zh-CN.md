@@ -87,15 +87,26 @@ docker compose up -d
   跟着 2.x 走：`docker compose pull && docker compose up -d` 会拉到最新的 2.x。想停在
   某个版本，就在旁边的 `.env` 里写上 `QUOTAPULSE_VERSION=2.0.1`。从 1.x 升级，先看
   [docs/upgrading-to-2.md](docs/upgrading-to-2.md)。
-- **数据目录**是 `./data`。容器只为了接管它才以 root 启动，随后就以目录主人的身份
-  运行——新目录交给镜像自己的用户 65532。在 `.env` 里设
-  `QUOTAPULSE_USER=$(id -u):$(id -g)`，就以你自己的身份运行。
+- **数据目录**是 `quotapulse-data` 卷，也就是容器里的 `/data`。容器只为了接管它才以
+  root 启动，随后就以目录主人的身份运行——新卷交给镜像自己的用户 65532。在 `.env`
+  里设 `QUOTAPULSE_USER=$(id -u):$(id -g)`，就以你自己的身份运行。
 - **从源码构建：**
   `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`。
   不用 Docker：`npm --prefix web ci && npm --prefix web run build`，然后
   `go build ./cmd/quotapulse`，再 `./quotapulse`。
 - **对外暴露之前先在前面加一层 TLS**，任何反向代理都行。看板的实时更新是一个
   长连接响应，不要给它开缓冲。
+
+### 把已有的安装迁进卷里
+
+之前的 compose 文件把数据放在 `./data`，换成新文件后 `quotapulse-data` 卷是空的。
+第一次启动前先把目录拷进去：
+
+```bash
+docker compose stop quotapulse && docker volume create quotapulse-data
+docker run --rm -v quotapulse-data:/data -v "$PWD/data:/src:ro" alpine \
+  sh -c 'cp -a /src/. /data/ && chown $(stat -c %u:%g /src) /data && chmod 700 /data'
+```
 
 ### 环境变量
 
@@ -104,7 +115,7 @@ docker compose up -d
 | 变量 | 默认值 | |
 | --- | --- | --- |
 | `QUOTAPULSE_PASSWORD` | 在看板里选 | 在这里设登录密码；这样看板里就改不了它 |
-| `QUOTAPULSE_DATA` | `./data`（镜像里是 `/data`） | 数据库、每日备份和密钥文件都在这里 |
+| `QUOTAPULSE_DATA` | `./data`（镜像里是 `/data`，即 `quotapulse-data` 卷） | 数据库、每日备份和密钥文件都在这里 |
 | `QUOTAPULSE_LISTEN` | `:8080` | |
 | `QUOTAPULSE_SECRET` | 数据目录里的密钥文件 | 用来加密保存的凭据。设一次，之后不要改 |
 | `QUOTAPULSE_BOOTSTRAP` | — | 数据库为空时导入的[配置包](docs/bundle.md) |
@@ -169,15 +180,24 @@ curl -X POST https://pulse.example/api/v1/ingest \
 
 ## 备份
 
-数据库每天备份一次到 `data/backups/`，保留最近七份。想要一份看得懂的副本，或者
+数据库每天备份一次到 `/data/backups/`，保留最近七份。想要一份看得懂的副本，或者
 搬到另一台机器：
 
 ```bash
 docker compose exec quotapulse /quotapulse export --secrets > backup.json
 ```
 
-所有东西都在数据目录里。备份时整个目录一起备 —— 包括密钥文件，否则保存的凭据
-解不开。万一密钥文件丢了，服务器会拒绝启动，而不是在已有凭据的数据库上新建一把
+所有东西都在 `quotapulse-data` 卷里。备份时整个卷一起备 —— 包括密钥文件，否则保存
+的凭据解不开 —— 并且先停掉服务，保证副本一致：
+
+```bash
+docker compose stop quotapulse
+docker run --rm -v quotapulse-data:/data:ro -v "$PWD":/backup alpine \
+  tar czf /backup/quotapulse-data.tgz -C /data .
+docker compose start quotapulse
+```
+
+万一密钥文件丢了，服务器会拒绝启动，而不是在已有凭据的数据库上新建一把
 密钥 —— 那样之后保存的东西用哪把密钥都读不出来。`quotapulse export` 仍可运行：它用
 一把不落盘的临时密钥，把不依赖凭据就能读到的都导出来。
 

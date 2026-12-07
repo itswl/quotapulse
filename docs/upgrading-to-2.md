@@ -16,7 +16,7 @@ cannot read it afterwards. Keep a way back:
 
 ```bash
 docker compose exec quotapulse /quotapulse export --secrets > before-2.0.json
-# or stop the container and copy the whole data directory, key file included
+# or stop the container and copy the whole quotapulse-data volume, key file included
 ```
 
 A compose file from 1.x follows the 1.x line (`:1`), so `docker compose pull`
