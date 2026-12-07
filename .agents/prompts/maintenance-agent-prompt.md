@@ -56,15 +56,19 @@ gh workflow list --all --json name,path,state
 
 ```sh
 T0=$(date -u -d '-2 seconds' +%Y-%m-%dT%H:%M:%SZ)
-gh workflow run govulncheck.yml --ref main
-RID=""
-for i in $(seq 1 12); do
-  RID=$(gh run list --workflow govulncheck.yml --event workflow_dispatch --limit 5 --json databaseId,createdAt --jq "[.[]|select(.createdAt>=\"$T0\")][0].databaseId")
-  [ -n "$RID" ] && [ "$RID" != null ] && break
+OUT=$(gh workflow run govulncheck.yml --ref main 2>&1) || { echo "dispatch failed: $OUT"; exit 1; }
+echo "$OUT"
+# gh prints the created run's URL, and the runs list lags minutes behind a
+# fresh dispatch: take the id from the URL, and use the list only as a fallback.
+RID=$(printf '%s\n' "$OUT" | grep -oE '/actions/runs/[0-9]+' | grep -oE '[0-9]+' | head -1)
+for i in $(seq 1 24); do
+  [ -n "$RID" ] && break
+  RID=$(gh run list --workflow govulncheck.yml --limit 20 --json databaseId,createdAt --jq "[.[]|select(.createdAt>=\"$T0\")][0].databaseId // empty")
+  [ -n "$RID" ] && break
   sleep 5
 done
 for i in $(seq 1 30); do
-  [ -n "$RID" ] && [ "$RID" != null ] || break
+  [ -n "$RID" ] || break
   S=$(gh run view "$RID" --json status,conclusion --jq '.status+" "+(.conclusion//"-")')
   echo "$(date -u +%T) $S"
   case "$S" in completed*) break;; esac
@@ -72,7 +76,7 @@ for i in $(seq 1 30); do
 done
 ```
 
-- A successful govulncheck run means 0 vulnerabilities. On failure, list and count the findings with this command. If it has not finished within 15 minutes, record it as "not completed" and treat it as not clean.
+- A successful govulncheck run means 0 vulnerabilities. On failure, list and count the findings with this command. If it has not finished within 15 minutes, or no run id could be found, record it as "not completed" and treat it as not clean.
 
 ```sh
 set -o pipefail
