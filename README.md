@@ -96,7 +96,7 @@ notification channel and a date. Everything is configured in the dashboard.
 - **Upgrading.** Images are published for amd64 and arm64 as
   `ghcr.io/itswl/quotapulse`, and the compose file follows the 2.x line:
   `docker compose pull && docker compose up -d` brings the newest 2.x. To hold
-  one release, put `QUOTAPULSE_VERSION=2.0.0` in a `.env` next to it. Coming
+  one release, put `QUOTAPULSE_VERSION=2.0.1` in a `.env` next to it. Coming
   from 1.x, read [docs/upgrading-to-2.md](docs/upgrading-to-2.md) first.
 - **The data directory** is `./data`. The container starts as root only to take
   it over, then runs as whoever owns it — 65532, the image's own user, for a new
