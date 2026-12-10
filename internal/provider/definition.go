@@ -121,6 +121,13 @@ func (d Definition) Validate() error {
 	if strings.TrimSpace(d.Name) == "" {
 		add("name: required")
 	}
+	// The dashboard links the homepage from a signed-in page: a scheme
+	// other than http(s) (javascript:, data:) would run script there.
+	if home := strings.TrimSpace(d.Homepage); home != "" {
+		if u, err := url.Parse(home); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			add("homepage: must be an http(s) URL")
+		}
+	}
 
 	known := map[string]bool{}
 	if len(d.Fields) > maxFields {

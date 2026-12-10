@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,7 +50,8 @@ func serve(t *testing.T, status int, reply string) (*httptest.Server, *seen) {
 }
 
 func sender() *Sender {
-	s := NewSender()
+	// Test servers are on loopback; production's sender refuses those.
+	s := NewSenderAllowPrivate(true)
 	s.Now = func() time.Time { return fixed }
 	return s
 }
@@ -321,6 +323,25 @@ func TestWebhook(t *testing.T) {
 	}
 	if !strings.Contains(string(got.body), `"facts":[]`) || got.header.Get("X-QuotaPulse-Signature") != "" {
 		t.Fatalf("bare payload = %s", got.body)
+	}
+}
+
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere.Add(1)
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL, http.StatusFound)
+	}))
+	defer srv.Close()
+	err := sender().Send(context.Background(), "webhook", map[string]string{"url": srv.URL, "secret": "hook-secret-0001"}, message())
+	if err == nil {
+		t.Fatal("a redirect must fail the delivery, not be followed")
+	}
+	if elsewhere.Load() != 0 {
+		t.Fatal("the message (and its signature header) followed a redirect to another host")
 	}
 }
 

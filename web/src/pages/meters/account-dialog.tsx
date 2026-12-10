@@ -12,7 +12,7 @@ import { createAccount, testAccount, updateAccount } from '../../api/endpoints';
 import type { AccountInput, AccountView, Checked, Definition, Sample, TestResult } from '../../api/types';
 import { Amount, Button, Chip, cx, Dialog, EmptyState, ErrorState, Field, Input, Select, Skeleton, toast, Tooltip, type Tone } from '../../components';
 import { errorText } from '../../errors';
-import { amountParts, formatSpan } from '../../format';
+import { amountParts, formatSpan, safeHttpHref } from '../../format';
 import { useAction } from '../../hooks';
 import { pick, t, type TKey } from '../../i18n';
 import { Link } from '../../router';
@@ -231,8 +231,8 @@ function AccountForm({ definition, account, onBack, onBusy, onDone }: FormProps)
       <div class="mt-form__platform">
         <div class="mt-form__platform-name">
           <strong>{providerName}</strong>
-          {definition.homepage && (
-            <a class="mt-form__site" href={definition.homepage} target="_blank" rel="noopener noreferrer">
+          {safeHttpHref(definition.homepage) && (
+            <a class="mt-form__site" href={safeHttpHref(definition.homepage)} target="_blank" rel="noopener noreferrer">
               {t('meters.add.homepage')}
               <ExternalLink size={12} />
             </a>

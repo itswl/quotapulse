@@ -56,10 +56,13 @@ type config struct {
 	Secret    string // QUOTAPULSE_SECRET
 	Bootstrap string // QUOTAPULSE_BOOTSTRAP
 	Mute      bool   // QUOTAPULSE_MUTE
-	LogFormat string // QUOTAPULSE_LOG
-	LogLevel  string // QUOTAPULSE_LOG_LEVEL
-	Language  string // QUOTAPULSE_LANG, for a new install
-	Timezone  string // TZ, for a new install
+	// AllowPrivate lifts the egress restriction on provider reads and
+	// notifications (QUOTAPULSE_ALLOW_PRIVATE).
+	AllowPrivate bool
+	LogFormat    string // QUOTAPULSE_LOG
+	LogLevel     string // QUOTAPULSE_LOG_LEVEL
+	Language     string // QUOTAPULSE_LANG, for a new install
+	Timezone     string // TZ, for a new install
 }
 
 func loadConfig() config {
@@ -70,17 +73,20 @@ func loadConfig() config {
 		return fallback
 	}
 	mute := strings.ToLower(get("QUOTAPULSE_MUTE", ""))
+	allow := strings.ToLower(get("QUOTAPULSE_ALLOW_PRIVATE", ""))
+	allowPrivate := allow == "1" || allow == "true" || allow == "yes"
 	return config{
-		Listen:    get("QUOTAPULSE_LISTEN", ":8080"),
-		DataDir:   get("QUOTAPULSE_DATA", "data"),
-		Password:  os.Getenv("QUOTAPULSE_PASSWORD"),
-		Secret:    os.Getenv("QUOTAPULSE_SECRET"),
-		Bootstrap: get("QUOTAPULSE_BOOTSTRAP", ""),
-		Mute:      mute == "1" || mute == "true" || mute == "yes",
-		LogFormat: get("QUOTAPULSE_LOG", "text"),
-		LogLevel:  get("QUOTAPULSE_LOG_LEVEL", "info"),
-		Language:  get("QUOTAPULSE_LANG", ""),
-		Timezone:  get("TZ", ""),
+		Listen:       get("QUOTAPULSE_LISTEN", ":8080"),
+		DataDir:      get("QUOTAPULSE_DATA", "data"),
+		Password:     os.Getenv("QUOTAPULSE_PASSWORD"),
+		Secret:       os.Getenv("QUOTAPULSE_SECRET"),
+		Bootstrap:    get("QUOTAPULSE_BOOTSTRAP", ""),
+		Mute:         mute == "1" || mute == "true" || mute == "yes",
+		AllowPrivate: allowPrivate,
+		LogFormat:    get("QUOTAPULSE_LOG", "text"),
+		LogLevel:     get("QUOTAPULSE_LOG_LEVEL", "info"),
+		Language:     get("QUOTAPULSE_LANG", ""),
+		Timezone:     get("TZ", ""),
 	}
 }
 
@@ -168,6 +174,10 @@ Environment:
                         directory is used when this is not set
   QUOTAPULSE_BOOTSTRAP  a bundle to import when the database is empty
   QUOTAPULSE_MUTE       1 records notifications without sending them
+  QUOTAPULSE_ALLOW_PRIVATE
+                        1 lets provider reads and notifications reach
+                          private/loopback addresses (a LAN platform);
+                          by default only public addresses are dialed
   QUOTAPULSE_LOG        text or json (default: text)
   QUOTAPULSE_LOG_LEVEL  debug, info, warn or error (default: info)
   TZ, QUOTAPULSE_LANG   time zone and language (en, zh) of a new install;
@@ -239,9 +249,9 @@ func open(cfg config, log *slog.Logger, createKey bool) (*engine.Engine, *secret
 		}
 		log.Info("created the key file; back it up with the data directory", "path", keys.KeyFile())
 	}
-	fetcher := provider.NewClient()
+	fetcher := provider.NewClientAllowPrivate(cfg.AllowPrivate)
 	fetcher.UserAgent = buildinfo.UserAgent()
-	e := engine.New(engine.Options{Store: st, Fetcher: fetcher, Sender: notify.NewSender(), Log: log, Mute: cfg.Mute})
+	e := engine.New(engine.Options{Store: st, Fetcher: fetcher, Sender: notify.NewSenderAllowPrivate(cfg.AllowPrivate), Log: log, Mute: cfg.Mute})
 	return e, keys, nil
 }
 
@@ -337,12 +347,34 @@ func serve(cfg config) error {
 	if cfg.Mute {
 		log.Warn("QUOTAPULSE_MUTE is on: notifications are recorded, not sent")
 	}
+	if cfg.AllowPrivate {
+		log.Warn("QUOTAPULSE_ALLOW_PRIVATE is on: provider reads and notifications may reach private and loopback addresses")
+	}
+	if cfg.Password == "" && listensBeyondLoopback(cfg.Listen) {
+		log.Warn("listening beyond loopback with no password chosen: a new install can be set up by whoever reaches it within the hour; put TLS in front, or bind loopback until setup is done", "listen", cfg.Listen)
+	}
 	runner := runtime.New(e, log, cfg.DataDir, keys.KeyFile())
 	catalog := ops.New(e, log, ops.WithRunner(runner))
 	return listen(ctx, cfg, log, &api.Server{
 		Engine: e, Keys: keys, Runner: runner, Log: log, Password: cfg.Password, Started: time.Now(),
 		Ops: catalog, Assets: assets(), MCP: mcp.Handler(catalog, log), Version: buildinfo.Version,
 	}, runner)
+}
+
+// listensBeyondLoopback reports whether a listen address reaches beyond
+// this machine: a wildcard, or a specific non-loopback address.
+func listensBeyondLoopback(listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return true // unparsable: let net.Listen be the judge, but do not stay quiet
+	}
+	if host == "" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsLoopback()
+	}
+	return host != "localhost"
 }
 
 // announceSetup says, while no password has been chosen, how to choose one:

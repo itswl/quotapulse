@@ -2,8 +2,11 @@
 #
 #   docker compose up -d
 #
-# then open http://<this machine>:8080 and choose a password: a new install
-# asks it, its language and its time zone in the dashboard. A .env next to
+# then open http://localhost:8080 and choose a password: a new install
+# asks it, its language and its time zone in the dashboard. The port is
+# published on loopback only by default (QUOTAPULSE_PORT in .env changes
+# it) — a fresh install's first hour otherwise belongs to whoever reaches
+# it first. A .env next to
 # this file is read when there is one, and nothing in it is required (see
 # .env.example).
 #
@@ -29,10 +32,12 @@ services:
     # QUOTAPULSE_USER, a "uid:gid" in .env, starts it as that user instead.
     user: "${QUOTAPULSE_USER:-0:0}"
     ports:
-      # Put a TLS-terminating proxy in front before exposing this beyond the
-      # machine. With one on the same host, publish to loopback only:
-      # QUOTAPULSE_PORT=127.0.0.1:8080 in .env.
-      - "${QUOTAPULSE_PORT:-8080}:8080"
+      # Loopback only by default: reach it from this machine, or through a
+      # TLS-terminating proxy on the same host. To publish it on the LAN
+      # instead, set QUOTAPULSE_PORT=8080 in .env — after the install has
+      # its password, and with a proxy in front before it faces a network
+      # you do not control.
+      - "${QUOTAPULSE_PORT:-127.0.0.1:8080}:8080"
     volumes:
       - quotapulse-data:/data
     env_file:

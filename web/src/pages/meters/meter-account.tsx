@@ -4,7 +4,7 @@ import { ExternalLink, Pencil, Power, Trash2 } from 'lucide-preact';
 import type { ComponentChildren } from 'preact';
 import type { AccountView, MeterView } from '../../api/types';
 import { Banner, Button, Card, StatusDot, type Status } from '../../components';
-import { formatAgo, formatDateTime, formatIn, formatSpan, toMs } from '../../format';
+import { formatAgo, formatDateTime, formatIn, formatSpan, safeHttpHref, toMs } from '../../format';
 import { pick, t } from '../../i18n';
 import { navigate } from '../../router';
 import { now } from '../../state/clock';
@@ -59,8 +59,8 @@ export function MeterAccount({ meter, account }: { meter: MeterView; account: Ac
         <Row label={t('meters.form.name')}>{account.name}</Row>
         <Row label={t('meters.account.provider')}>
           {account.provider_name || pick(definition?.name ?? account.provider, definition?.name_zh)}
-          {definition?.homepage && (
-            <a class="mt-account-card__site" href={definition.homepage} target="_blank" rel="noopener noreferrer" aria-label={t('meters.add.homepage')}>
+          {safeHttpHref(definition?.homepage) && (
+            <a class="mt-account-card__site" href={safeHttpHref(definition?.homepage)} target="_blank" rel="noopener noreferrer" aria-label={t('meters.add.homepage')}>
               <ExternalLink size={12} />
             </a>
           )}

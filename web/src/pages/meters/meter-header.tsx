@@ -29,7 +29,7 @@ import {
   type MenuEntry,
 } from '../../components';
 import { errorText } from '../../errors';
-import { amountParts, formatAgo, formatAmount, formatClock, formatDateTime, formatDayOf, formatIn, toMs } from '../../format';
+import { amountParts, formatAgo, formatAmount, formatClock, formatDateTime, formatDayOf, formatIn, safeHttpHref, toMs } from '../../format';
 import { useAction } from '../../hooks';
 import { pick, t, type TKey } from '../../i18n';
 import { Link, navigate } from '../../router';
@@ -185,9 +185,9 @@ export function MeterHeader({ meter, account, onChange, standalone }: MeterHeade
             {meter.hidden && <Chip icon={EyeOff}>{t('common.status.hidden')}</Chip>}
           </div>
           <Hero meter={meter} />
-          {definition?.homepage && !pushed && (
-            <a class="btn btn--secondary meter-hero__remedy" href={definition.homepage} target="_blank" rel="noopener noreferrer">
-              <span class="btn__label">{t('overview.action.open', { name: pick(definition.name, definition.name_zh) })}</span>
+          {safeHttpHref(definition?.homepage) && !pushed && (
+            <a class="btn btn--secondary meter-hero__remedy" href={safeHttpHref(definition?.homepage)} target="_blank" rel="noopener noreferrer">
+              <span class="btn__label">{t('overview.action.open', { name: pick(definition?.name ?? '', definition?.name_zh) })}</span>
               <ArrowUpRight />
             </a>
           )}

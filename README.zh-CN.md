@@ -75,8 +75,10 @@ curl -fsSLO https://raw.githubusercontent.com/itswl/quotapulse/main/docker-compo
 docker compose up -d
 ```
 
-打开 http://localhost:8080（或者服务器自己的地址），选一个密码；语言和时区已经
-按你的设备填好了。然后添加一个账户、一个通知渠道、一个日期。所有配置都在看板里完成。
+打开 http://localhost:8080，选一个密码；语言和时区已经按你的设备填好了。
+然后添加一个账户、一个通知渠道、一个日期。所有配置都在看板里完成。compose 文件
+默认只把端口发到本机；要从局域网访问，在 `.env` 里写 `QUOTAPULSE_PORT=8080`
+（设置完密码之后，并放在 TLS 反代后面）。
 
 - **一小时内完成设置。** 新装的实例启动后一小时内，谁先打开谁来设置。超过一小时，
   或者里面已经有东西了，就要用日志里的一次性链接：`docker compose logs quotapulse`。
@@ -85,7 +87,7 @@ docker compose up -d
   密码的链接。
 - **升级。** 镜像发布在 `ghcr.io/itswl/quotapulse`，支持 amd64 和 arm64。compose 文件
   跟着 2.x 走：`docker compose pull && docker compose up -d` 会拉到最新的 2.x。想停在
-  某个版本，就在旁边的 `.env` 里写上 `QUOTAPULSE_VERSION=2.0.1`。从 1.x 升级，先看
+  某个版本，就在旁边的 `.env` 里写上 `QUOTAPULSE_VERSION=2.0.3`。从 1.x 升级，先看
   [docs/upgrading-to-2.md](docs/upgrading-to-2.md)。
 - **数据目录**是 `quotapulse-data` 卷，也就是容器里的 `/data`。容器只为了接管它才以
   root 启动，随后就以目录主人的身份运行——新卷交给镜像自己的用户 65532。在 `.env`
@@ -120,6 +122,7 @@ docker run --rm -v quotapulse-data:/data -v "$PWD/data:/src:ro" alpine \
 | `QUOTAPULSE_SECRET` | 数据目录里的密钥文件 | 用来加密保存的凭据。设一次，之后不要改 |
 | `QUOTAPULSE_BOOTSTRAP` | — | 数据库为空时导入的[配置包](docs/bundle.md) |
 | `QUOTAPULSE_MUTE` | — | 设为 `1` 时通知只记录、不发送 |
+| `QUOTAPULSE_ALLOW_PRIVATE` | — | 设为 `1` 时平台读取与通知可访问私网/回环地址；默认只访问公网地址 |
 | `QUOTAPULSE_LOG`、`QUOTAPULSE_LOG_LEVEL` | `text`、`info` | `json` 输出结构化日志 |
 | `TZ`、`QUOTAPULSE_LANG` | 设置时询问 | **全新安装**的时区和语言（`en`、`zh`），设了就不再询问；之后在看板里改 |
 

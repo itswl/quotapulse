@@ -144,7 +144,10 @@ func newWorld(t *testing.T, options ...func(*Options)) *world {
 
 	opts := Options{
 		Store: st, Now: func() time.Time { return w.now },
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		// The fake platform and hook are httptest servers on loopback.
+		Fetcher: provider.NewClientAllowPrivate(true),
+		Sender:  notify.NewSenderAllowPrivate(true),
+		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	for _, option := range options {
 		option(&opts)

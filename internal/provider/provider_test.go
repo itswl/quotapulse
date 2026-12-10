@@ -43,7 +43,8 @@ func serve(t *testing.T, status int, body string) (*httptest.Server, *recorded) 
 }
 
 func testClient() *Client {
-	c := NewClient()
+	// Test servers are on loopback; production's client refuses those.
+	c := NewClientAllowPrivate(true)
 	c.Now = func() time.Time { return fixedNow }
 	return c
 }
@@ -397,6 +398,24 @@ func TestRetriesTransientFailures(t *testing.T) {
 	}
 }
 
+func TestPrivateAddressesAreRefused(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+	}))
+	defer srv.Close()
+	def := custom(`{value: .balance}`)
+	def.Request.URL = srv.URL
+	c := NewClient() // the production posture: public addresses only
+	_, err := c.Fetch(context.Background(), def, map[string]string{"api_key": "sk-test-0001"})
+	if err == nil || !strings.Contains(err.Error(), "not a public address") {
+		t.Fatalf("loopback fetch: err = %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatal("the request reached a private address")
+	}
+}
+
 func TestRedirectsAreNotFollowed(t *testing.T) {
 	var elsewhere atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -618,6 +637,9 @@ func TestValidate(t *testing.T) {
 		"id":             mutate(func(d *Definition) { d.ID = "Has Spaces" }),
 		"name":           mutate(func(d *Definition) { d.Name = " " }),
 		"request.url":    mutate(func(d *Definition) { d.Request.URL = "ftp://example.test" }),
+		"homepage":       mutate(func(d *Definition) { d.Homepage = "javascript:alert(1)" }),
+		"homepage: data": mutate(func(d *Definition) { d.Homepage = "data:text/html;base64,PHNjcmlwdD4=" }),
+		"homepage: rel":  mutate(func(d *Definition) { d.Homepage = "/relative/path" }),
 		"request.method": mutate(func(d *Definition) { d.Request.Method = "DELETE" }),
 		"auth.type":      mutate(func(d *Definition) { d.Request.Auth.Type = "oauth" }),
 		"auth.name":      mutate(func(d *Definition) { d.Request.Auth = Auth{Type: AuthHeader} }),
@@ -640,6 +662,14 @@ func TestValidate(t *testing.T) {
 		if !strings.Contains(err.Error(), strings.Split(want, ":")[0]) {
 			t.Errorf("%s: err = %v", want, err)
 		}
+	}
+}
+
+func TestHomepageAccepted(t *testing.T) {
+	def := custom(`{value: .balance}`)
+	def.Homepage = "https://platform.example.com"
+	if err := def.Validate(); err != nil {
+		t.Fatalf("an https homepage was refused: %v", err)
 	}
 }
 

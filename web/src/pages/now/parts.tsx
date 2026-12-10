@@ -8,7 +8,7 @@ import type { IncidentView, MeterView, Overview, SpendSummary } from '../../api/
 import { ActorBadge, Amount, Button, Chip, cx, DayBlock, LinkButton, MeterQuotaBar, meterTone, runwayOf, runwayText, StatusDot, toast } from '../../components';
 import { RunwayBar } from '../../charts';
 import { errorText } from '../../errors';
-import { formatAgo, formatAmount, formatDateTime, formatDays, formatIn, formatMonth, formatPercent, formatUntil } from '../../format';
+import { formatAgo, formatAmount, formatDateTime, formatDays, formatIn, formatMonth, formatPercent, formatUntil, safeHttpHref } from '../../format';
 import { pick, t } from '../../i18n';
 import { Link } from '../../router';
 import { providers } from '../../state/providers';
@@ -71,7 +71,8 @@ function remedy(incident: IncidentView, data: Overview): { href: string; label: 
   if (incident.subject_type === 'meter' && incident.kind === 'level') {
     const meter = data.meters.find((each) => each.id === incident.subject_id);
     const definition = meter?.account ? providers.data.value?.find((each) => each.id === meter.account?.provider) : undefined;
-    if (definition?.homepage) return { href: definition.homepage, label: t('overview.action.open', { name: pick(definition.name, definition.name_zh) }), external: true };
+    const homepage = safeHttpHref(definition?.homepage);
+    if (homepage) return { href: homepage, label: t('overview.action.open', { name: pick(definition?.name ?? '', definition?.name_zh) }), external: true };
   }
   return { href: incident.path, label: t('overview.attention.open') };
 }

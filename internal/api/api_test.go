@@ -19,7 +19,9 @@ import (
 
 	"github.com/itswl/quotapulse/internal/core"
 	"github.com/itswl/quotapulse/internal/engine"
+	"github.com/itswl/quotapulse/internal/notify"
 	"github.com/itswl/quotapulse/internal/ops"
+	"github.com/itswl/quotapulse/internal/provider"
 	"github.com/itswl/quotapulse/internal/secret"
 	"github.com/itswl/quotapulse/internal/store"
 )
@@ -42,7 +44,9 @@ func newSite(t *testing.T, change ...func(*Server)) *site {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	e := engine.New(engine.Options{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	// Fake platforms and channels are httptest servers on loopback.
+	e := engine.New(engine.Options{Store: st, Fetcher: provider.NewClientAllowPrivate(true),
+		Sender: notify.NewSenderAllowPrivate(true), Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	api := &Server{
 		Engine: e, Keys: keys, Password: password, Version: "test",
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Ops: ops.New(e, slog.New(slog.NewTextHandler(io.Discard, nil))),

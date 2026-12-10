@@ -20,7 +20,9 @@ import (
 	"github.com/itswl/quotapulse/internal/core"
 	"github.com/itswl/quotapulse/internal/engine"
 	"github.com/itswl/quotapulse/internal/mcp"
+	"github.com/itswl/quotapulse/internal/notify"
 	"github.com/itswl/quotapulse/internal/ops"
+	"github.com/itswl/quotapulse/internal/provider"
 	"github.com/itswl/quotapulse/internal/recur"
 	"github.com/itswl/quotapulse/internal/secret"
 	"github.com/itswl/quotapulse/internal/store"
@@ -58,7 +60,9 @@ func newWorld(t *testing.T) *world {
 	t.Cleanup(func() { st.Close() })
 	w := &world{t: t, now: time.Date(2026, 11, 16, 2, 0, 0, 0, time.UTC)}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	w.engine = engine.New(engine.Options{Store: st, Log: quiet, Now: func() time.Time { return w.now }})
+	// The fake platform and channels are httptest servers on loopback.
+	w.engine = engine.New(engine.Options{Store: st, Log: quiet, Now: func() time.Time { return w.now },
+		Fetcher: provider.NewClientAllowPrivate(true), Sender: notify.NewSenderAllowPrivate(true)})
 	settings, _ := w.engine.Settings(ctx)
 	settings.Timezone, settings.BaseCurrency = "Asia/Shanghai", "CNY"
 	settings.FX = map[string]float64{"USD": 7}

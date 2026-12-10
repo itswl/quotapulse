@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/itswl/quotapulse/internal/core"
+	"github.com/itswl/quotapulse/internal/egress"
 )
 
 // Field is one setting a channel type needs.
@@ -206,9 +207,28 @@ func (s *Sender) VAPID() (VAPID, bool) {
 	return *s.vapid, true
 }
 
-// NewSender returns a sender with sensible timeouts.
-func NewSender() *Sender {
-	return &Sender{HTTP: &http.Client{Timeout: 15 * time.Second}}
+// NewSender returns a sender with sensible timeouts, that only dials
+// public addresses and does not follow redirects: a channel URL is a
+// place a message — and the headers that sign it — would be carried to.
+func NewSender() *Sender { return NewSenderAllowPrivate(false) }
+
+// NewSenderAllowPrivate is NewSender with the egress restriction lifted;
+// QUOTAPULSE_ALLOW_PRIVATE chooses it.
+func NewSenderAllowPrivate(allowPrivate bool) *Sender {
+	return &Sender{HTTP: &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           egress.DialContext(allowPrivate),
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
+			MaxIdleConnsPerHost:   2,
+			IdleConnTimeout:       90 * time.Second,
+		},
+	}}
 }
 
 // Send delivers one message through one channel. The returned error never

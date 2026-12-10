@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/itswl/quotapulse/internal/egress"
 )
 
 const (
@@ -40,9 +42,14 @@ type Client struct {
 	UserAgent string
 }
 
-// NewClient returns a client that does not follow redirects: a redirect to
-// another host would carry the credential along with it.
-func NewClient() *Client {
+// NewClient returns a client that does not follow redirects — a redirect to
+// another host would carry the credential along with it — and that only
+// dials public addresses (see internal/egress).
+func NewClient() *Client { return NewClientAllowPrivate(false) }
+
+// NewClientAllowPrivate is NewClient with the egress restriction lifted;
+// QUOTAPULSE_ALLOW_PRIVATE chooses it.
+func NewClientAllowPrivate(allowPrivate bool) *Client {
 	return &Client{HTTP: &http.Client{
 		Timeout: attemptTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -50,7 +57,7 @@ func NewClient() *Client {
 		},
 		Transport: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
-			DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+			DialContext:           egress.DialContext(allowPrivate),
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: attemptTimeout,
 			MaxIdleConnsPerHost:   2,

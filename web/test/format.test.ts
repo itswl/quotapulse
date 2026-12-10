@@ -21,6 +21,7 @@ import {
   formatStamp,
   formatUntil,
   isCurrency,
+  safeHttpHref,
   weekdayOf,
   zonedParts,
   zonedTime,
@@ -175,6 +176,17 @@ describe('calendar days', () => {
     assert.equal(formatDay('2026-12-24', { weekday: true }), '12月24日 周四');
     assert.equal(formatDay('2027-12-24', { weekday: true, year: 2026 }), '2027年12月24日 周五');
     assert.equal(formatMonth('2026-11'), '2026年11月');
+  });
+
+  it('only lets http(s) addresses become links', () => {
+    assert.equal(safeHttpHref('https://platform.example.com'), 'https://platform.example.com');
+    assert.equal(safeHttpHref('http://localhost:8080/x'), 'http://localhost:8080/x');
+    assert.equal(safeHttpHref('javascript:alert(1)'), undefined);
+    assert.equal(safeHttpHref('data:text/html;base64,PHNjcmlwdD4='), undefined);
+    assert.equal(safeHttpHref('//evil.example/x'), undefined);
+    assert.equal(safeHttpHref('/relative/path'), undefined);
+    assert.equal(safeHttpHref(''), undefined);
+    assert.equal(safeHttpHref(undefined), undefined);
   });
 
   it('writes a moment with its date only when the date is not today', () => {

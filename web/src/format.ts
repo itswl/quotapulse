@@ -43,6 +43,22 @@ export function isCurrency(unit: string): boolean {
   return /^[A-Z]{3}$/.test(unit);
 }
 
+/**
+ * The href to render for a stored external address (a provider's homepage),
+ * or undefined when it is not one. The server refuses non-http(s) ones too;
+ * this is the second lock, so a stored `javascript:` can never become a
+ * link in a signed-in page.
+ */
+export function safeHttpHref(href: string | undefined | null): string | undefined {
+  if (!href) return undefined;
+  try {
+    const url = new URL(href);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface AmountParts {
   number: string;
   /** Empty when there is nothing to show after the number. */
