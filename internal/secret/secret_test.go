@@ -2,6 +2,8 @@ package secret
 
 import (
 	"bytes"
+	"crypto/pbkdf2"
+	"crypto/sha256"
 	"errors"
 	"os"
 	"path/filepath"
@@ -30,6 +32,47 @@ func TestSealRoundTrip(t *testing.T) {
 	if bytes.Equal(sealed, again) {
 		t.Error("the nonce was reused")
 	}
+}
+
+// Before the stretch was raised, a passphrase-derived keyring sealed and
+// verified at the old cost. A database written then must still open and
+// its password still check, while everything new uses the raised cost.
+func TestLegacyStretchStillReads(t *testing.T) {
+	old, err := fromMaster(mustStretch(t, "correct horse", legacyStretchIterations))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := old.Seal([]byte("old payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldVerifier := stretch("hunter2-hunter2", old.salt, legacyStretchIterations)
+
+	k := FromPassphrase("correct horse")
+	if opened, err := k.Open(sealed); err != nil || string(opened) != "old payload" {
+		t.Fatalf("legacy seal opened as %q, %v", opened, err)
+	}
+	if !k.CheckPassword("hunter2-hunter2", oldVerifier) {
+		t.Error("a legacy verifier no longer checks")
+	}
+	if k.CheckPassword("hunter3-hunter3", oldVerifier) {
+		t.Error("a wrong guess checks against a legacy verifier")
+	}
+	// And the new cost is what new values use: a legacy-only keyring must
+	// not open what this keyring seals.
+	fresh, _ := k.Seal([]byte("new payload"))
+	if _, err := old.Open(fresh); !errors.Is(err, ErrUnreadable) {
+		t.Errorf("a legacy keyring opened a current seal: %v", err)
+	}
+}
+
+func mustStretch(t *testing.T, passphrase string, iterations int) []byte {
+	t.Helper()
+	key, err := pbkdf2.Key(sha256.New, passphrase, []byte(stretchSalt), iterations, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
 }
 
 func TestOpenRejectsWhatItDidNotSeal(t *testing.T) {

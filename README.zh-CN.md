@@ -66,6 +66,9 @@ docker run --rm -p 8080:8080 ghcr.io/itswl/quotapulse demo --lang zh
 # 打开 http://localhost:8080，密码：demo
 ```
 
+演示密码是公开的，这个实例只用来逛逛、什么都不存：请在本机试，不要让它在
+本机之外可达。
+
 ## 部署
 
 一个文件，什么都不用设：
@@ -87,7 +90,7 @@ docker compose up -d
   密码的链接。
 - **升级。** 镜像发布在 `ghcr.io/itswl/quotapulse`，支持 amd64 和 arm64。compose 文件
   跟着 2.x 走：`docker compose pull && docker compose up -d` 会拉到最新的 2.x。想停在
-  某个版本，就在旁边的 `.env` 里写上 `QUOTAPULSE_VERSION=2.0.3`。从 1.x 升级，先看
+  某个版本，就在旁边的 `.env` 里写上 `QUOTAPULSE_VERSION=2.0.5`。从 1.x 升级，先看
   [docs/upgrading-to-2.md](docs/upgrading-to-2.md)。
 - **数据目录**是 `quotapulse-data` 卷，也就是容器里的 `/data`。容器只为了接管它才以
   root 启动，随后就以目录主人的身份运行——新卷交给镜像自己的用户 65532。在 `.env`
@@ -123,6 +126,7 @@ docker run --rm -v quotapulse-data:/data -v "$PWD/data:/src:ro" alpine \
 | `QUOTAPULSE_BOOTSTRAP` | — | 数据库为空时导入的[配置包](docs/bundle.md) |
 | `QUOTAPULSE_MUTE` | — | 设为 `1` 时通知只记录、不发送 |
 | `QUOTAPULSE_ALLOW_PRIVATE` | — | 设为 `1` 时平台读取与通知可访问私网/回环地址；默认只访问公网地址 |
+| `QUOTAPULSE_TRUST_PROXY` | — | 设为 `1` 时信任 `X-Forwarded-For`/`-Proto`；仅在自己控制的反代后面使用 |
 | `QUOTAPULSE_LOG`、`QUOTAPULSE_LOG_LEVEL` | `text`、`info` | `json` 输出结构化日志 |
 | `TZ`、`QUOTAPULSE_LANG` | 设置时询问 | **全新安装**的时区和语言（`en`、`zh`），设了就不再询问；之后在看板里改 |
 

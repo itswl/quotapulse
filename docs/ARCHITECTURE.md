@@ -320,6 +320,15 @@ migrates a pre-1.0 install produces.
   The password is only ever used stretched (PBKDF2, with a salt of the install's
   own): neither a cookie nor a sign-in is checked against anything cheaper.
   Requests that change something must also come from the dashboard's own origin.
+  Forwarded headers (`X-Forwarded-For` for the login limiter,
+  `X-Forwarded-Proto` for the cookie's Secure flag and HSTS) are believed
+  only with `QUOTAPULSE_TRUST_PROXY=1` — a deployment behind a proxy the
+  operator controls. Anyone who can reach the port directly can forge
+  them, so by default they are ignored.
+- **Outbound requests** (provider reads, notifications) dial public
+  addresses only (`internal/egress`): a saved definition or channel
+  cannot make the server read the network it sits on. `QUOTAPULSE_ALLOW_PRIVATE=1`
+  lifts that for a platform on the operator's own LAN.
 - **The password** is `QUOTAPULSE_PASSWORD`, or — without it — chosen in the
   dashboard and kept in the database as its stretch (`internal/api/access.go`).
   A new install can be set up by whoever opens it within an hour of the start;
@@ -345,6 +354,7 @@ internal/
   recur/             recurrence rules, solar and lunar — pure
   forecast/          burn rate, runway, bursts, quota pace — pure
   provider/          definitions, the built-in catalog, the fetcher, request signing
+  egress/            the public-address dialer every outbound request goes through
   notify/            messages and the channel drivers
   secret/            encryption at rest, sessions, tokens
   store/             SQLite: schema, queries, nothing else

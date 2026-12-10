@@ -8,7 +8,7 @@ they get fixed for everyone.
 
 ## Supported versions
 
-Only the newest release receives fixes. Run the latest `1.x` before reporting
+Only the newest release receives fixes. Run the latest `2.x` before reporting
 — with Docker Compose, `docker compose pull && docker compose up -d` brings
 it — and say which version you are on when you do.
 

@@ -32,7 +32,7 @@ const (
 	// setupCodeLife is how long a setup code works.
 	setupCodeLife = 24 * time.Hour
 	// minPassword is the shortest password the dashboard accepts.
-	minPassword = 8
+	minPassword = 12
 )
 
 // verifier returns what the password is checked against: QUOTAPULSE_PASSWORD
@@ -86,7 +86,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "cross_site", "cross-site request refused")
 		return
 	}
-	client, now := clientKey(r), time.Now()
+	client, now := s.clientKey(r), time.Now()
 	if wait := s.logins.blocked(client, now); wait > 0 {
 		w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
 		fail(w, http.StatusTooManyRequests, "too_many_attempts", "too many attempts; wait a minute and try again")
@@ -184,7 +184,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "password_from_env", "the password is QUOTAPULSE_PASSWORD: change it there, then restart")
 		return
 	}
-	client, now := clientKey(r), time.Now()
+	client, now := s.clientKey(r), time.Now()
 	if wait := s.logins.blocked(client, now); wait > 0 {
 		w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
 		fail(w, http.StatusTooManyRequests, "too_many_attempts", "too many attempts; wait a minute and try again")

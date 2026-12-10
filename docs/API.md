@@ -105,7 +105,7 @@ server starting; later, or once anything is configured, only with the one-time
 | `GET /api/v1/session` | `{signed_in, password_set, version, demo, muted}` — open to anyone. With no password yet it says how one can be chosen: `setup` (`open`, or `code`) and `fresh` (nothing is configured). Signed in, it also carries `now` and `timezone` — the dashboard shows every time by the server's clock, in the configured zone — and `password_from_env` |
 | `POST /api/v1/session` | Sign in |
 | `DELETE /api/v1/session` | Sign out |
-| `POST /api/v1/setup` | `{password, code?, timezone?, language?}` — choose the password where there is none, and sign in. A new install also takes its `timezone` and `language` (`en`, `zh`). Codes `password_short` (422: under 8 characters), `setup_code` (403), `password_set` (409) |
+| `POST /api/v1/setup` | `{password, code?, timezone?, language?}` — choose the password where there is none, and sign in. A new install also takes its `timezone` and `language` (`en`, `zh`). Codes `password_short` (422: under 12 characters), `setup_code` (403), `password_set` (409) |
 | `PUT /api/v1/password` | `{current, password}`, from a signed-in dashboard — change a password chosen in the dashboard; every other session ends. Codes `wrong_password` (403), `password_short` (422), `password_from_env` (409) |
 
 ## Overview and live updates

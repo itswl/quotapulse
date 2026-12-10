@@ -74,6 +74,9 @@ docker run --rm -p 8080:8080 ghcr.io/itswl/quotapulse demo
 # http://localhost:8080, password: demo
 ```
 
+The demo password is public and the instance is built for looking, not for
+keeping: try it locally, and do not leave it reachable beyond your machine.
+
 ## Run it
 
 One file, and nothing to set:
@@ -98,7 +101,7 @@ the port on this machine only: to reach it from the LAN, set
 - **Upgrading.** Images are published for amd64 and arm64 as
   `ghcr.io/itswl/quotapulse`, and the compose file follows the 2.x line:
   `docker compose pull && docker compose up -d` brings the newest 2.x. To hold
-  one release, put `QUOTAPULSE_VERSION=2.0.3` in a `.env` next to it. Coming
+  one release, put `QUOTAPULSE_VERSION=2.0.5` in a `.env` next to it. Coming
   from 1.x, read [docs/upgrading-to-2.md](docs/upgrading-to-2.md) first.
 - **The data directory** is the `quotapulse-data` volume, `/data` in the container.
   The container starts as root only to take it over, then runs as whoever owns
@@ -138,6 +141,7 @@ database and are edited in the dashboard.
 | `QUOTAPULSE_BOOTSTRAP` | — | A [bundle](docs/bundle.md) to import into an empty database |
 | `QUOTAPULSE_MUTE` | — | `1` records notifications without sending them |
 | `QUOTAPULSE_ALLOW_PRIVATE` | — | `1` lets provider reads and notifications dial private/loopback addresses; by default only public ones |
+| `QUOTAPULSE_TRUST_PROXY` | — | `1` believes `X-Forwarded-For`/`-Proto`; only behind a proxy you control |
 | `QUOTAPULSE_LOG`, `QUOTAPULSE_LOG_LEVEL` | `text`, `info` | `json` for structured logs |
 | `TZ`, `QUOTAPULSE_LANG` | asked when it is set up | Time zone and language (`en`, `zh`) of a **new** install, instead of asking; change them later in the dashboard |
 

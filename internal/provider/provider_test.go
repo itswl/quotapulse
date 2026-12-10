@@ -612,6 +612,13 @@ func TestValuesAreTidied(t *testing.T) {
 	}
 }
 
+func TestExtractRefusesAnEndlessStreamOfMeters(t *testing.T) {
+	_, err := Extract(context.Background(), `[range(10000) | {key: "m\(.)", value: .}]`, map[string]any{}, nil, fixedNow)
+	if err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestExtractStopsARunawayProgram(t *testing.T) {
 	started := time.Now()
 	_, err := Extract(context.Background(), `def f: f; {value: f}`, map[string]any{}, nil, fixedNow)

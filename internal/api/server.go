@@ -65,6 +65,12 @@ type Server struct {
 	Version string
 	// Demo marks an instance running on generated data.
 	Demo bool
+	// TrustProxy says X-Forwarded-For and X-Forwarded-Proto may be believed
+	// — set only when a proxy the operator controls is the sole way in
+	// (QUOTAPULSE_TRUST_PROXY). Unset, forwarded headers are ignored:
+	// anyone reaching the server directly could otherwise forge them to
+	// slip the login limiter or mint a Secure session cookie over HTTP.
+	TrustProxy bool
 
 	logins limiter
 
@@ -356,14 +362,14 @@ func (s *Server) setSession(w http.ResponseWriter, r *http.Request, verifier []b
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: s.Keys.Session(verifier, expires), Path: "/",
 		Expires: expires, MaxAge: int(sessionLife.Seconds()),
-		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: isHTTPS(r),
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.isHTTPS(r),
 	})
 }
 
-// isHTTPS reports whether the browser reached us over TLS, directly or
-// through a proxy that says so.
-func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+// isHTTPS reports whether the browser reached us over TLS, directly or —
+// when TrustProxy is set — through a proxy that says so.
+func (s *Server) isHTTPS(r *http.Request) bool {
+	return r.TLS != nil || (s.TrustProxy && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
 }
 
 // ---------- session ----------
@@ -421,7 +427,7 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "cross_site", "cross-site request refused")
 		return
 	}
-	client := clientKey(r)
+	client := s.clientKey(r)
 	if wait := s.logins.blocked(client, time.Now()); wait > 0 {
 		w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
 		fail(w, http.StatusTooManyRequests, "too_many_attempts", "too many attempts; wait a minute and try again")
@@ -471,7 +477,7 @@ func (s *Server) learnAddress(r *http.Request) {
 func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: isHTTPS(r),
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.isHTTPS(r),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"signed_in": false})
 }
@@ -479,14 +485,16 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 // clientKey identifies who is trying to sign in, for rate limiting. Behind a
 // proxy every request shares one address, so the forwarded one is included;
 // it can be forged, which is why there is a global limit as well.
-func clientKey(r *http.Request) string {
+func (s *Server) clientKey(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		first, _, _ := strings.Cut(forwarded, ",")
-		host += "|" + strings.TrimSpace(first)
+	if s.TrustProxy {
+		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+			first, _, _ := strings.Cut(forwarded, ",")
+			host += "|" + strings.TrimSpace(first)
+		}
 	}
 	return host
 }
@@ -503,6 +511,10 @@ const (
 	loginPerClient    = 5
 	loginGlobal       = 30
 	limiterGlobalName = "*"
+	// Bound on tracked clients: past it, per-client histories are shed
+	// (the global ceiling is kept), so rotating forged addresses cannot
+	// grow the map without limit inside a window.
+	maxLimiterClients = 4096
 )
 
 func (l *limiter) blocked(client string, now time.Time) time.Duration {
@@ -522,6 +534,14 @@ func (l *limiter) failed(client string, now time.Time) {
 	defer l.mu.Unlock()
 	if l.failures == nil {
 		l.failures = map[string][]time.Time{}
+	}
+	l.prune(now)
+	if len(l.failures) > maxLimiterClients {
+		for key := range l.failures {
+			if key != limiterGlobalName {
+				delete(l.failures, key)
+			}
+		}
 	}
 	l.failures[client] = append(l.failures[client], now)
 	l.failures[limiterGlobalName] = append(l.failures[limiterGlobalName], now)
@@ -558,7 +578,7 @@ func (s *Server) hardened(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
-		if isHTTPS(r) {
+		if s.isHTTPS(r) {
 			// Reached over TLS once, a browser should never try plain HTTP
 			// again — that is how a session cookie ends up on the wire.
 			h.Set("Strict-Transport-Security", "max-age=31536000")

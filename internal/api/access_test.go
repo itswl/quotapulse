@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -186,5 +188,49 @@ func TestAForgottenPasswordEndsEverySession(t *testing.T) {
 	}
 	if info := s.session(); info["password_set"] != false || info["setup"] != "open" {
 		t.Fatalf("session info: %v", info)
+	}
+}
+
+// Forwarded headers are believed only when the operator says a proxy they
+// control stands in front: untrusted by default (QUOTAPULSE_TRUST_PROXY).
+func TestForwardedHeadersNeedTrustProxy(t *testing.T) {
+	makeReq := func() *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "http://qp.example/api/v1/session", nil)
+		req.RemoteAddr = "203.0.113.9:51234"
+		req.Header.Set("X-Forwarded-For", "198.51.100.7, 10.0.0.1")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		return req
+	}
+	plain := &Server{}
+	if got := plain.clientKey(makeReq()); got != "203.0.113.9" {
+		t.Errorf("untrusted X-Forwarded-For reached the limiter key: %q", got)
+	}
+	if plain.isHTTPS(makeReq()) {
+		t.Error("an untrusted X-Forwarded-Proto marked the request https")
+	}
+	trusted := &Server{TrustProxy: true}
+	if got := trusted.clientKey(makeReq()); got != "203.0.113.9|198.51.100.7" {
+		t.Errorf("trusted X-Forwarded-For not used: %q", got)
+	}
+	if !trusted.isHTTPS(makeReq()) {
+		t.Error("a trusted X-Forwarded-Proto was not believed")
+	}
+}
+
+func TestLimiterShedsClientsPastItsBound(t *testing.T) {
+	var l limiter
+	now := time.Now()
+	for i := 0; i < maxLimiterClients+10; i++ {
+		l.failed("client-"+strings.Repeat("x", i%97)+string(rune(i)), now)
+		l.mu.Lock()
+		n := len(l.failures)
+		l.mu.Unlock()
+		if n > maxLimiterClients+2 {
+			t.Fatalf("limiter tracked %d clients", n)
+		}
+	}
+	// The global ceiling survives the shed.
+	if wait := l.blocked("someone-new", now); wait == 0 {
+		t.Fatal("the global login limit was lost when clients were shed")
 	}
 }

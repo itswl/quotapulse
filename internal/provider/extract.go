@@ -34,14 +34,27 @@ def num:
 // A jq program can loop forever; give it a moment, not a minute.
 const extractTimeout = 2 * time.Second
 
+// maxSamples bounds one response: a platform reports a handful of meters,
+// and a program emitting thousands in its two seconds should fail cleanly
+// rather than allocate without limit.
+const maxSamples = 256
+
+// maxCompiled bounds the compiled-program cache, so saving endless distinct
+// definitions cannot grow it forever. Past the bound it starts over.
+const maxCompiled = 128
+
 var (
-	compiled   sync.Map // extract source -> *gojq.Code
+	compiledMu sync.Mutex
+	compiled   = map[string]*gojq.Code{}
 	keyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
 
 func compile(extract string) (*gojq.Code, error) {
-	if cached, ok := compiled.Load(extract); ok {
-		return cached.(*gojq.Code), nil
+	compiledMu.Lock()
+	cached, ok := compiled[extract]
+	compiledMu.Unlock()
+	if ok {
+		return cached, nil
 	}
 	query, err := gojq.Parse(prelude + extract)
 	if err != nil {
@@ -53,7 +66,12 @@ func compile(extract string) (*gojq.Code, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid jq: %w", err)
 	}
-	compiled.Store(extract, code)
+	compiledMu.Lock()
+	if len(compiled) >= maxCompiled {
+		compiled = map[string]*gojq.Code{}
+	}
+	compiled[extract] = code
+	compiledMu.Unlock()
 	return code, nil
 }
 
@@ -120,6 +138,9 @@ func Extract(ctx context.Context, extract string, body any, fields map[string]st
 			}
 			seen[sample.Key] = true
 			samples = append(samples, sample)
+			if len(samples) > maxSamples {
+				return nil, fmt.Errorf("the response held more than %d meters", maxSamples)
+			}
 		}
 	}
 	if len(samples) == 0 {

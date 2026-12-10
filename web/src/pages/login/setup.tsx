@@ -19,7 +19,7 @@ import { checkSession, setUp } from '../../state/session';
 import { browserZone, ZoneSelect } from '../settings/zone-select';
 
 /** The shortest password the server takes (internal/api/access.go). */
-const MIN_PASSWORD = 8;
+const MIN_PASSWORD = 12;
 
 /** The one-time code a setup link carries in its fragment, which never
  *  reaches a server's or a proxy's log. */

@@ -14,8 +14,11 @@
 #   docker build --build-arg GOPROXY=https://goproxy.cn,direct \
 #                --build-arg NPM_REGISTRY=https://registry.npmmirror.com .
 
-ARG GO_IMAGE=golang:1.27-alpine
-ARG NODE_IMAGE=node:22-alpine
+# Pinned by patch version and digest: a floating 1.27-alpine here once meant
+# building on a Go with a known standard-library vulnerability. Dependabot's
+# docker updates move the digests.
+ARG GO_IMAGE=golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+ARG NODE_IMAGE=node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498
 
 # ---------- dashboard ----------
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web

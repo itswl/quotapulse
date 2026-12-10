@@ -287,7 +287,9 @@ func TestSessionCookieIsLockedDown(t *testing.T) {
 		t.Fatal("the cookie carries the password")
 	}
 
-	// Behind a TLS-terminating proxy the cookie must be Secure.
+	// Behind a TLS-terminating proxy the cookie must be Secure. The proxy
+	// is trusted only when the operator says so.
+	s.api.TrustProxy = true
 	req, _ := http.NewRequest("POST", s.server.URL+"/api/v1/session", strings.NewReader(`{"password":"`+password+`"}`))
 	req.Header.Set("X-Forwarded-Proto", "https")
 	resp, err = http.DefaultClient.Do(req)
@@ -848,6 +850,7 @@ func TestDashboardFiles(t *testing.T) {
 	if headers.Get("Strict-Transport-Security") != "" {
 		t.Error("HSTS was sent over plain HTTP")
 	}
+	s.api.TrustProxy = true // the TLS-terminating proxy is the operator's own
 	secure, _ := http.NewRequest("GET", s.server.URL+"/", nil)
 	secure.Header.Set("X-Forwarded-Proto", "https")
 	viaProxy, err := http.DefaultClient.Do(secure)

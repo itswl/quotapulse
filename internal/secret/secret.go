@@ -37,7 +37,13 @@ const (
 	// the same passphrase must give the same key on every start, on any
 	// machine the data directory is moved to.
 	stretchSalt       = "quotapulse/master/v1"
-	stretchIterations = 200_000
+	stretchIterations = 600_000
+	// legacyStretchIterations is the count seals and password verifiers
+	// from before the raise to stretchIterations were made with. A
+	// passphrase-derived keyring keeps the legacy keys for reading them
+	// (Open, CheckPassword); everything new is made with the current
+	// count, and re-saved values migrate on their own.
+	legacyStretchIterations = 200_000
 )
 
 // ErrUnreadable means a sealed value could not be opened: the master key is
@@ -55,6 +61,12 @@ type Keyring struct {
 	// says whether this process made the file.
 	keyFile string
 	created bool
+	// legacyAEAD and legacySalt are the pre-raise-stretch keys, present
+	// only on a passphrase-derived keyring: enough to open what was sealed
+	// at the old cost and to check a password chosen then, never to seal
+	// or sign sessions anew.
+	legacyAEAD cipher.AEAD
+	legacySalt []byte
 }
 
 // Load builds the keyring from a passphrase, or from the key file in dataDir
@@ -67,7 +79,20 @@ func Load(passphrase, dataDir string) (*Keyring, error) {
 		if err != nil {
 			return nil, err
 		}
-		return fromMaster(stretched)
+		k, err := fromMaster(stretched)
+		if err != nil {
+			return nil, err
+		}
+		legacy, err := pbkdf2.Key(sha256.New, passphrase, []byte(stretchSalt), legacyStretchIterations, 32)
+		if err != nil {
+			return nil, err
+		}
+		old, err := fromMaster(legacy)
+		if err != nil {
+			return nil, err
+		}
+		k.legacyAEAD, k.legacySalt = old.aead, old.salt
+		return k, nil
 	}
 	from := filepath.Join(dataDir, keyFile)
 	key, created, err := loadOrCreateKeyFile(from)
@@ -192,7 +217,8 @@ func (k *Keyring) Seal(plaintext []byte) ([]byte, error) {
 	return []byte(sealedPrefix + base64.StdEncoding.EncodeToString(sealed)), nil
 }
 
-// Open decrypts a value sealed by Seal.
+// Open decrypts a value sealed by Seal, or — on a passphrase-derived
+// keyring — by its legacy-cost predecessor.
 func (k *Keyring) Open(sealed []byte) ([]byte, error) {
 	encoded, ok := strings.CutPrefix(string(sealed), sealedPrefix)
 	if !ok {
@@ -203,11 +229,15 @@ func (k *Keyring) Open(sealed []byte) ([]byte, error) {
 		return nil, ErrUnreadable
 	}
 	nonce, ciphertext := raw[:k.aead.NonceSize()], raw[k.aead.NonceSize():]
-	plaintext, err := k.aead.Open(nil, nonce, ciphertext, nil)
-	if err != nil {
-		return nil, ErrUnreadable
+	if plaintext, err := k.aead.Open(nil, nonce, ciphertext, nil); err == nil {
+		return plaintext, nil
 	}
-	return plaintext, nil
+	if k.legacyAEAD != nil {
+		if plaintext, err := k.legacyAEAD.Open(nil, nonce, ciphertext, nil); err == nil {
+			return plaintext, nil
+		}
+	}
+	return nil, ErrUnreadable
 }
 
 // SealJSON seals a value as JSON.
@@ -276,7 +306,11 @@ func (k *Keyring) sign(verifier []byte, body string) []byte {
 // cheaper, so even with the master key and a session cookie in hand, every
 // guess at the password costs a stretch.
 func (k *Keyring) Verifier(password string) []byte {
-	verifier, err := pbkdf2.Key(sha256.New, password, k.salt, stretchIterations, 32)
+	return stretch(password, k.salt, stretchIterations)
+}
+
+func stretch(password string, salt []byte, iterations int) []byte {
+	verifier, err := pbkdf2.Key(sha256.New, password, salt, iterations, 32)
 	if err != nil {
 		panic(err) // unreachable: SHA-256, a 32-byte salt and a 32-byte key are allowed everywhere
 	}
@@ -288,7 +322,15 @@ func (k *Keyring) Verifier(password string) []byte {
 // compared in constant time, so how long the answer takes says nothing about
 // the password, not even its length, and every guess costs a stretch.
 func (k *Keyring) CheckPassword(guess string, verifier []byte) bool {
-	return len(verifier) > 0 && hmac.Equal(k.Verifier(guess), verifier)
+	if len(verifier) == 0 {
+		return false
+	}
+	if hmac.Equal(k.Verifier(guess), verifier) {
+		return true
+	}
+	// A verifier stored before the stretch was raised, under the legacy
+	// salt of a passphrase-derived keyring.
+	return k.legacySalt != nil && hmac.Equal(stretch(guess, k.legacySalt, legacyStretchIterations), verifier)
 }
 
 // TokenPrefix marks an API token, so one can be recognised in a config file

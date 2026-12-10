@@ -13,7 +13,7 @@ import { sessionInfo } from '../../state/session';
 import { RESET_COMMAND } from '../login/setup';
 
 /** The shortest password the server takes. */
-const MIN_PASSWORD = 8;
+const MIN_PASSWORD = 12;
 
 export function PasswordSection() {
   const fromEnv = sessionInfo.value?.password_from_env === true;

@@ -474,7 +474,7 @@ func sendSlack(ctx context.Context, s *Sender, config map[string]string, m Messa
 
 func sendTelegram(ctx context.Context, s *Sender, config map[string]string, m Message) error {
 	base := orDefault(s.TelegramAPI, "https://api.telegram.org")
-	target := strings.TrimRight(base, "/") + "/bot" + config["bot_token"] + "/sendMessage"
+	target := strings.TrimRight(base, "/") + "/bot" + url.PathEscape(config["bot_token"]) + "/sendMessage"
 	body, err := s.post(ctx, target, map[string]any{
 		"chat_id":                  config["chat_id"],
 		"text":                     m.HTML(),

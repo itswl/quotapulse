@@ -59,10 +59,13 @@ type config struct {
 	// AllowPrivate lifts the egress restriction on provider reads and
 	// notifications (QUOTAPULSE_ALLOW_PRIVATE).
 	AllowPrivate bool
-	LogFormat    string // QUOTAPULSE_LOG
-	LogLevel     string // QUOTAPULSE_LOG_LEVEL
-	Language     string // QUOTAPULSE_LANG, for a new install
-	Timezone     string // TZ, for a new install
+	// TrustProxy believes X-Forwarded-For/Proto (QUOTAPULSE_TRUST_PROXY):
+	// only behind a proxy the operator controls.
+	TrustProxy bool
+	LogFormat  string // QUOTAPULSE_LOG
+	LogLevel   string // QUOTAPULSE_LOG_LEVEL
+	Language   string // QUOTAPULSE_LANG, for a new install
+	Timezone   string // TZ, for a new install
 }
 
 func loadConfig() config {
@@ -72,17 +75,22 @@ func loadConfig() config {
 		}
 		return fallback
 	}
-	mute := strings.ToLower(get("QUOTAPULSE_MUTE", ""))
-	allow := strings.ToLower(get("QUOTAPULSE_ALLOW_PRIVATE", ""))
-	allowPrivate := allow == "1" || allow == "true" || allow == "yes"
+	truthy := func(key string) bool {
+		switch strings.ToLower(get(key, "")) {
+		case "1", "true", "yes":
+			return true
+		}
+		return false
+	}
 	return config{
 		Listen:       get("QUOTAPULSE_LISTEN", ":8080"),
 		DataDir:      get("QUOTAPULSE_DATA", "data"),
 		Password:     os.Getenv("QUOTAPULSE_PASSWORD"),
 		Secret:       os.Getenv("QUOTAPULSE_SECRET"),
 		Bootstrap:    get("QUOTAPULSE_BOOTSTRAP", ""),
-		Mute:         mute == "1" || mute == "true" || mute == "yes",
-		AllowPrivate: allowPrivate,
+		Mute:         truthy("QUOTAPULSE_MUTE"),
+		AllowPrivate: truthy("QUOTAPULSE_ALLOW_PRIVATE"),
+		TrustProxy:   truthy("QUOTAPULSE_TRUST_PROXY"),
 		LogFormat:    get("QUOTAPULSE_LOG", "text"),
 		LogLevel:     get("QUOTAPULSE_LOG_LEVEL", "info"),
 		Language:     get("QUOTAPULSE_LANG", ""),
@@ -178,6 +186,9 @@ Environment:
                         1 lets provider reads and notifications reach
                           private/loopback addresses (a LAN platform);
                           by default only public addresses are dialed
+  QUOTAPULSE_TRUST_PROXY
+                        1 believes X-Forwarded-For/Proto: only when a
+                          proxy you control is the sole way in
   QUOTAPULSE_LOG        text or json (default: text)
   QUOTAPULSE_LOG_LEVEL  debug, info, warn or error (default: info)
   TZ, QUOTAPULSE_LANG   time zone and language (en, zh) of a new install;
@@ -350,6 +361,9 @@ func serve(cfg config) error {
 	if cfg.AllowPrivate {
 		log.Warn("QUOTAPULSE_ALLOW_PRIVATE is on: provider reads and notifications may reach private and loopback addresses")
 	}
+	if cfg.TrustProxy {
+		log.Warn("QUOTAPULSE_TRUST_PROXY is on: X-Forwarded-For and X-Forwarded-Proto are believed; anyone who can reach this port directly can forge them")
+	}
 	if cfg.Password == "" && listensBeyondLoopback(cfg.Listen) {
 		log.Warn("listening beyond loopback with no password chosen: a new install can be set up by whoever reaches it within the hour; put TLS in front, or bind loopback until setup is done", "listen", cfg.Listen)
 	}
@@ -357,7 +371,7 @@ func serve(cfg config) error {
 	catalog := ops.New(e, log, ops.WithRunner(runner))
 	return listen(ctx, cfg, log, &api.Server{
 		Engine: e, Keys: keys, Runner: runner, Log: log, Password: cfg.Password, Started: time.Now(),
-		Ops: catalog, Assets: assets(), MCP: mcp.Handler(catalog, log), Version: buildinfo.Version,
+		Ops: catalog, Assets: assets(), MCP: mcp.Handler(catalog, log), Version: buildinfo.Version, TrustProxy: cfg.TrustProxy,
 	}, runner)
 }
 
@@ -532,7 +546,7 @@ func runDemo(cfg config, args []string) error {
 		return fmt.Errorf("seed the demo: %w", err)
 	}
 	cfg.Listen, cfg.DataDir = *listenAddr, ""
-	log.Info("demo data is ready; sign in with the password \"" + demo.Password + "\"")
+	log.Info("demo data is ready; sign in with the password \"" + demo.Password + "\" (public to anyone who can reach this port; the data and every outbound call are fake)")
 	return listen(ctx, cfg, log, &api.Server{
 		Engine: e, Keys: keys, Runner: runner, Log: log, Password: demo.Password,
 		Ops: catalog, Assets: assets(), MCP: mcp.Handler(catalog, log), Version: buildinfo.Version, Demo: true,
