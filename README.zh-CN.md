@@ -90,7 +90,7 @@ docker compose up -d
   密码的链接。
 - **升级。** 镜像发布在 `ghcr.io/itswl/quotapulse`，支持 amd64 和 arm64。compose 文件
   跟着 2.x 走：`docker compose pull && docker compose up -d` 会拉到最新的 2.x。想停在
-  某个版本，就在旁边的 `.env` 里写上 `QUOTAPULSE_VERSION=2.0.5`。从 1.x 升级，先看
+  某个版本，就在旁边的 `.env` 里写上 `QUOTAPULSE_VERSION=2.0.6`。从 1.x 升级，先看
   [docs/upgrading-to-2.md](docs/upgrading-to-2.md)。
 - **数据目录**是 `quotapulse-data` 卷，也就是容器里的 `/data`。容器只为了接管它才以
   root 启动，随后就以目录主人的身份运行——新卷交给镜像自己的用户 65532。在 `.env`

@@ -117,7 +117,7 @@ func main() {
 
 func run(args []string) error {
 	command := "serve"
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+	if len(args) > 0 && (!strings.HasPrefix(args[0], "-") || args[0] == "-h" || args[0] == "--help" || args[0] == "-v" || args[0] == "--version") {
 		command, args = args[0], args[1:]
 	}
 	cfg := loadConfig()
