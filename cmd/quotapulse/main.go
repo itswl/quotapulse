@@ -365,7 +365,11 @@ func serve(cfg config) error {
 		log.Warn("QUOTAPULSE_TRUST_PROXY is on: X-Forwarded-For and X-Forwarded-Proto are believed; anyone who can reach this port directly can forge them")
 	}
 	if cfg.Password == "" && listensBeyondLoopback(cfg.Listen) {
-		log.Warn("listening beyond loopback with no password chosen: a new install can be set up by whoever reaches it within the hour; put TLS in front, or bind loopback until setup is done", "listen", cfg.Listen)
+		// Only while there is truly no password: one chosen in the dashboard
+		// lives in the database, and an install that has one is not unclaimed.
+		if verifier, err := e.Store().PasswordVerifier(ctx); err == nil && verifier == nil {
+			log.Warn("listening beyond loopback with no password chosen: a new install can be set up by whoever reaches it within the hour; put TLS in front, or bind loopback until setup is done", "listen", cfg.Listen)
+		}
 	}
 	runner := runtime.New(e, log, cfg.DataDir, keys.KeyFile())
 	catalog := ops.New(e, log, ops.WithRunner(runner))
