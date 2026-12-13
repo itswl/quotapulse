@@ -7,7 +7,7 @@ toolchain go1.27.4
 require (
 	github.com/6tail/lunar-go v1.4.7
 	github.com/SherClockHolmes/webpush-go v1.4.0
-	github.com/google/jsonschema-go v0.4.3
+	github.com/google/jsonschema-go v0.4.4
 	github.com/itchyny/gojq v0.12.20
 	github.com/modelcontextprotocol/go-sdk v1.9.0-pre.1.0.20261127161310-13d3c71f7f58
 	go.yaml.in/yaml/v3 v3.0.6
