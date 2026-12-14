@@ -2,7 +2,7 @@ module github.com/itswl/quotapulse
 
 go 1.27
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/6tail/lunar-go v1.4.7

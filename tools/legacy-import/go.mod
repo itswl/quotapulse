@@ -2,7 +2,7 @@ module github.com/itswl/quotapulse/tools/legacy-import
 
 go 1.27
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/fernet/fernet-go v0.0.0-20240119011108-303da6aec611
