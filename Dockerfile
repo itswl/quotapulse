@@ -17,7 +17,7 @@
 # Pinned by patch version and digest: a floating 1.27-alpine here once meant
 # building on a Go with a known standard-library vulnerability. Dependabot's
 # docker updates move the digests.
-ARG GO_IMAGE=golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+ARG GO_IMAGE=golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1
 ARG NODE_IMAGE=node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498
 
 # ---------- dashboard ----------
