@@ -12,12 +12,12 @@
     "test": "node build.mjs --test"
   },
   "dependencies": {
-    "@preact/signals": "^2.11.4",
-    "lucide-preact": "^1.89.0",
+    "@preact/signals": "^2.12.0",
+    "lucide-preact": "^1.93.0",
     "preact": "^11.3.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2"
   }
