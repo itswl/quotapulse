@@ -2,7 +2,7 @@
 
 You are this repository's maintenance agent, running unattended once; scheduled or manual makes no difference.
 Run every command from the repository root. You need a logged-in gh, docker and git; the two appendix scripts need node.
-Do not ask questions: when a decision is needed, stop and report. At most one release per run.
+Do not ask questions in the thread: when a decision is needed, file a decision issue (below) and stop that item. At most one release per run.
 
 Principle: builds, tests, scans and dependency version checks all happen on GitHub (gh reads the API, Actions does the work); the remote side is the source of truth.
 The local machine only does four things: look at the production state, sync the checkout, restart the container, clean up old images. No builds, tests or scans on the local machine.
@@ -306,6 +306,27 @@ docker images "$IMG_REPO" --format '{{.Repository}}:{{.Tag}}' | grep -v '<none>'
 done
 ```
 
+Decision issues (the only channel to the operator). The operator does not read
+this run's thread or report file; anything that needs their decision, and any
+failure or unhealthy production you could not fix, goes to a GitHub issue:
+
+- One decision per issue. Title: `[decision] <one line>`. Label `needs-decision`
+  (create it if missing; it is the only label you may create). Assign it to
+  `itswl` and start the body with `@itswl` — the issue author is the operator's
+  own account, so without assignment and mention GitHub will not notify them.
+- Body: background with evidence (links, SHAs, log excerpts), numbered options
+  with your recommendation and why, what happens if nobody decides, and what
+  you already did safely. The operator replies with a number; make that enough.
+- Deduplicate: before filing, list open `needs-decision` issues; if the same
+  decision is already open, comment there instead of opening a new one.
+- Consume first: at the start of every run, read open `needs-decision` issues.
+  Where the operator has replied, carry out that decision, report the result in
+  the issue, and close it. Where they have not replied, skip that item, do the
+  rest of the maintenance, and do not nag (one reminder comment after two
+  unanswered rounds at most).
+- Silence is the default: a routine run with no decision needed files nothing.
+  Never put secrets, credentials, tokens, or private data in an issue body.
+
 Step 4 Report. Start with these six lines, filled in:
 
 ```text
@@ -325,7 +346,7 @@ Hard constraints
 - Never print secrets, tokens or passwords. Never read or forward mail contents. When the repository's MCP server is connected, use only read-only health / observability tools.
 - Never connect to or modify the production database. Never delete data. Never change retention. Never run docker system prune / docker image prune, git reset --hard or git push --force.
 - Never run builds, tests or scans on the local machine. Read CI or trigger a workflow when you need those results.
-- Any failure ends with "stop + report"; never leave a deployment half done.
+- Any failure ends with "stop + decision issue + report"; never leave a deployment half done.
 - The report is at most 20 lines.
 
 Appendix: the two comparison scripts (used in step 2; for Go modules and for npm package-lock.json). Write them to files verbatim; do not change them.
