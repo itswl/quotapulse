@@ -86,11 +86,11 @@ gh run view "$RID" --log-failed | grep -oE 'Vulnerability #[0-9]+: GO-[0-9]+-[0-
 
 - With no open PRs, issues or alerts, and govulncheck clean (or absent from the repository), report "nothing to do" and end.
 
-Step 2 Act only when every condition below holds. If any open secret scanning alert exists, stop the whole run immediately: no edits, no commits, no rotation, no merges, no release. Report the numbers and types only.
+Step 2 Act only when every condition below holds. If any open secret scanning alert exists, stop the whole run immediately: no edits, no commits, no rotation, no merges, no release. Report the numbers and types only, and file the rotation decision in the private inbox (see "Decision issues"): an open secret is never announced in an issue of this repository.
 
 Dependabot PRs (judge and merge one at a time):
 - `gh api repos/{owner}/{repo}/pulls/$N --jq .user.login` is dependabot[bot], the PR is not a draft, and its base is the default branch.
-- The changed files are only Go module files (go.mod, go.sum), or only npm files (package.json, package-lock.json), and changedFiles equals the number of entries in files. Anything else (base images, GitHub Actions, other languages or package managers) means skip and report. To allow another ecosystem in your repository, name the permitted files and the way to judge the bump level right here.
+- The changed files are only Go module files (go.mod, go.sum), or only npm files (package.json, package-lock.json), and changedFiles equals the number of entries in files. Anything else (base images, GitHub Actions, other languages or package managers) means skip, report, and file a decision issue (below). To allow another ecosystem in your repository, name the permitted files and the way to judge the bump level right here.
 - Every version bump is patch or minor; any major means skip. Do not inspect the diff locally: fetch the files from the base and head commits on GitHub and compare them. Use the first block for Go, the second for npm. Each block is one && chain: when any step fails, nothing after it runs.
 
 ```sh
@@ -150,8 +150,8 @@ gh pr view "$N" --json state,mergeCommit
 - CI failure, a merge conflict, or checks that do not finish within 15 minutes: do not merge this PR; stop and report.
 
 Security alerts:
-- dependabot: when a matching PR exists, handle it as above (the package appears in the PR title or in the changed files). Otherwise report only, and do not touch dependencies.
-- code scanning: fix only when it is a single file with no semantic change; otherwise stop.
+- dependabot: when a matching PR exists, handle it as above (the package appears in the PR title or in the changed files). Otherwise do not touch dependencies: whether to upgrade by hand, accept the exposure, or wait is a decision issue (below), not a report line.
+- code scanning: fix only when it is a single file with no semantic change; otherwise stop and file a decision issue.
 - secret scanning: stop immediately (see the start of this step).
 
 Issues:
@@ -308,7 +308,9 @@ done
 
 Decision issues (the only channel to the operator). The operator does not read
 this run's thread or report file; anything that needs their decision, and any
-failure or unhealthy production you could not fix, goes to a GitHub issue:
+failure or unhealthy production you could not fix, goes to a GitHub issue
+(this repository's, or the private inbox when the facts are not public — last
+bullet):
 
 - One decision per issue. Title: `[decision] <one line>`. Label `needs-decision`
   (create it if missing; it is the only label you may create). Assign it to
@@ -317,6 +319,24 @@ failure or unhealthy production you could not fix, goes to a GitHub issue:
 - Body: background with evidence (links, SHAs, log excerpts), numbered options
   with your recommendation and why, what happens if nobody decides, and what
   you already did safely. The operator replies with a number; make that enough.
+- Skipped is not settled. Anything left untouched for a reason only the
+  operator can clear — a Dependabot PR this file never lets you merge (base
+  images, GitHub Actions, other languages or package managers), a major bump,
+  an alert with no fix you are allowed to make, a code-scanning finding that is
+  not a single-file fix — gets a decision issue, one per subject (deduplicated
+  below), with the options: they take it themselves, they extend this file to
+  let you, or it stays. A skip that may clear by itself (checks pending, a
+  draft, a dirty merge state) is report-only: the item is back next round.
+- "Stop and report" means all three. Wherever this file says stop and report,
+  the report line is not the whole of it: you could not fix it, so a decision
+  issue goes with it.
+- Not everything may be public. This repository is public. When the decision
+  rests on facts that are not — an open secret-scanning alert before the
+  rotation, a private vulnerability report, an unpublished advisory — the issue
+  goes to the private inbox `itswl/steward-inbox` instead, with the same title,
+  label, assignee and body rules, and the report names it as
+  `steward-inbox#N`. Read that inbox in the consume-first and deduplication
+  steps too.
 - Deduplicate: before filing, list open `needs-decision` issues; if the same
   decision is already open, comment there instead of opening a new one.
 - Consume first: at the start of every run, read open `needs-decision` issues.
