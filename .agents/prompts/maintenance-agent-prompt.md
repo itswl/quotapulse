@@ -319,14 +319,28 @@ bullet):
 - Body: background with evidence (links, SHAs, log excerpts), numbered options
   with your recommendation and why, what happens if nobody decides, and what
   you already did safely. The operator replies with a number; make that enough.
+- Frame the options for execution, not for handoff. The recommended option
+  should normally be one you can execute yourself next round once a number is
+  replied — including, where this file currently forbids the work, an option
+  that extends this file's authority for that one bounded case (quote the
+  exact wording to add, with conditions such as checks-green). Make "the
+  operator does it themselves" the recommendation only when the work is
+  inherently theirs (rotating a secret, changing the deployment pin, an
+  account setting), and say why it cannot be delegated. Recommending
+  operator-self-do merely because the current categories exclude the item
+  strands the work (2026-12-23, postroom #25–#28: all decided that way,
+  consumed, and closed with nothing done).
 - Skipped is not settled. Anything left untouched for a reason only the
   operator can clear — a Dependabot PR this file never lets you merge (base
   images, GitHub Actions, other languages or package managers), a major bump,
   an alert with no fix you are allowed to make, a code-scanning finding that is
   not a single-file fix — gets a decision issue, one per subject (deduplicated
-  below), with the options: they take it themselves, they extend this file to
-  let you, or it stays. A skip that may clear by itself (checks pending, a
-  draft, a dirty merge state) is report-only: the item is back next round.
+  below), with the options ordered for execution: (1) extend this file to let
+  you do it — quote the exact wording, scope and conditions, and state that
+  you will execute it next round once replied to; (2) the operator takes it
+  themselves, only if the work is inherently theirs; (3) it stays. A skip
+  that may clear by itself (checks pending, a draft, a dirty merge state) is
+  report-only: the item is back next round.
 - "Stop and report" means all three. Wherever this file says stop and report,
   the report line is not the whole of it: you could not fix it, so a decision
   issue goes with it.
@@ -340,9 +354,17 @@ bullet):
 - Deduplicate: before filing, list open `needs-decision` issues; if the same
   decision is already open, comment there instead of opening a new one.
 - Consume first: at the start of every run, read open `needs-decision` issues.
-  Where the operator has replied, carry out that decision, report the result in
-  the issue, and close it. Where they have not replied, skip that item, do the
-  rest of the maintenance, and do not nag (one reminder comment after two
+  Where the operator (or the delegate on their behalf) has replied, carry out
+  that decision to completion in this run: if the chosen option extends this
+  file, first apply that bounded prompt change (its own commit), then do the
+  underlying work — open the PR, merge only when checks are green,
+  release/deploy per Steps 2–3 — report the result in the issue with
+  links/SHAs, and close it. Never close a decision merely by recording it as
+  left for the operator: leave the issue open, with a comment stating
+  exactly what remains, only when the chosen work contains a step only the
+  operator can do; do every other part, and close once that step is
+  confirmed done. Where they have not replied, skip that item, do the rest
+  of the maintenance, and do not nag (one reminder comment after two
   unanswered rounds at most).
 - Silence is the default: a routine run with no decision needed files nothing.
   Never put secrets, credentials, tokens, or private data in an issue body.
